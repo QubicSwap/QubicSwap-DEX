@@ -1,0 +1,46 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-capability",
+  "description": "Read public Qubic APIs and open web links from the exchange webview.",
+  "webviews": [
+    "main"
+  ],
+  "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "http://*"
+        },
+        {
+          "url": "https://*"
+        }
+      ]
+    },
+    {
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "https://qubicswap.com/api/**"
+        },
+        {
+          "url": "https://rpc.qubic.org/**"
+        },
+        {
+          "url": "https://static.qubic.org/v1/general/data/smart_contracts.json"
+        },
+        {
+          "url": "https://api.qubicbay.io/v1/nfts*"
+        }
+      ]
+    },
+    "allow-wallet-status",
+    "allow-wallet-open",
+    "allow-wallet-disconnect",
+    "allow-wallet-select-account",
+    "allow-wallet-sign",
+    "allow-wallet-cancel-sign",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

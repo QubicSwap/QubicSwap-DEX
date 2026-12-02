@@ -1,0 +1,13 @@
+{
+  "Version": 2,
+  "Kdf": "argon2id",
+  "KdfParams": {
+    "MemoryKiB": 65536,
+    "TimeCost": 3,
+    "Parallelism": 1
+  },
+  "Salt": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "Nonce": "ICEiIyQlJicoKSor",
+  "Tag": "XXo7G4798BlkmE9vGTsWfQ==",
+  "Data": "0bjw3JGEdyBVRxLGy6Fa9viTMSdPNZO7Tuu4Cy1b8pieE04bPH4ajR7gBqtrEHRHndDFAUi+tuxNhTusI226B+7yx5Nq+aRXs6Vr2VXvoddU2fdt7/EwXElgb6RfLrOAewbF3RZS5AO3m+kiL4hQ5hx1+smhAk0nsKxDSZnJHu4Px/YWllCTdUsxfYzrLcn0amhLP1UuaL5f97Zx5GDiutSQZVzIdG1+IQ2vGv/YbPJlKJOxxx7thuGqEImI8vJy0VartjycNuPRHSGB+XkELqSoOEduNAnk2AtqtjtqwhAG4au5I2wCBp4HZgaN6spBS9DQ2wU1aSyuA+rzcgn1fQkFzwOnXm/OJ+QQvT+f8nLfnpEydoItMj5LiR1qXj5d6Wu+p2ymKBNiSr10dAs5Nh72WyD0i3EUEC34heE5bQDGugsIzTRNRlkYv4/C7SwC1Y8VaW6mStv0Svd2n6mHBlWjsj5ZTO1F/av8wq6LU/XK/65osNb9EaWu6nDtxX5Uhij7AbBx5Q=="
+}

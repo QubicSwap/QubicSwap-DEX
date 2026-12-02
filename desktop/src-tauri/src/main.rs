@@ -1,0 +1,94 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod chain_review;
+mod escrow;
+mod exchange_assets;
+mod input;
+mod keys;
+mod lifecycle;
+mod native_ui;
+mod secure_memory;
+mod seed_phrase;
+mod storage;
+mod transaction;
+mod wallet;
+mod wallet_crypto;
+mod wallet_file;
+mod wallet_host;
+use tauri::{Manager, WebviewWindowBuilder};
+use wallet::*;
+fn main() {
+    let mut builder = tauri::Builder::default();
+    if !tauri::is_dev() {
+        builder = builder.register_asynchronous_uri_scheme_protocol(
+            exchange_assets::SCHEME,
+            exchange_assets::serve,
+        );
+    }
+    builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_http::init())
+        .setup(|app| {
+            let state = match wallet::install_security(app.handle()) {
+                Err(error) => WalletState::Unavailable(error),
+                Ok(()) => match app.path().app_data_dir() {
+                    Ok(directory) => WalletState::initialize(directory.join("wallet")),
+                    Err(error) => {
+                        WalletState::Unavailable(format!("Wallet storage unavailable: {error}"))
+                    }
+                },
+            };
+            app.manage(state);
+            let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .general_autofill_enabled(false)
+                .initialization_script(include_str!("text-field-suggestions.js"))
+                .initialization_script(include_str!("context-menu.js"));
+            let window = if tauri::is_dev() {
+                window
+            } else {
+                app.manage(exchange_assets::ExchangeAssets::new());
+                window
+                    .on_navigation(exchange_assets::allows_navigation)
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                    .initialization_script(include_str!("exchange-startup.js"))
+            };
+            window.build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            wallet_status,
+            wallet_open,
+            wallet_close,
+            wallet_disconnect,
+            wallet_cancel_sign,
+            wallet_sign,
+            wallet_screen,
+            wallet_generate_seed,
+            wallet_preview_seed,
+            wallet_check_password_strength,
+            wallet_pick_import_file,
+            wallet_connect,
+            wallet_lock,
+            wallet_remove_wallet,
+            wallet_show_wallet_file,
+            wallet_restore_wallet_file,
+            wallet_unlock,
+            wallet_change_password,
+            wallet_import_wallet,
+            wallet_create_wallet,
+            wallet_select_account,
+            wallet_create_account,
+            wallet_rename_account,
+            wallet_remove_account,
+            wallet_backup_seed,
+            wallet_save_backup_copy,
+            wallet_approve,
+            wallet_reject
+        ])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                wallet::window_closed(window.app_handle(), window.label());
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running QubicSwap");
+}

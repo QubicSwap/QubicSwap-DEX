@@ -1,0 +1,38 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "wallet-capability",
+  "description": "Isolated native wallet management and transaction approval.",
+  "webviews": [
+    "wallet"
+  ],
+  "permissions": [
+    "allow-wallet-status",
+    "allow-wallet-screen",
+    "allow-wallet-open",
+    "allow-wallet-close",
+    "allow-wallet-disconnect",
+    "allow-wallet-generate-seed",
+    "allow-wallet-preview-seed",
+    "allow-wallet-check-password-strength",
+    "allow-wallet-pick-import-file",
+    "allow-wallet-connect",
+    "allow-wallet-lock",
+    "allow-wallet-remove-wallet",
+    "allow-wallet-show-wallet-file",
+    "allow-wallet-restore-wallet-file",
+    "allow-wallet-unlock",
+    "allow-wallet-change-password",
+    "allow-wallet-import-wallet",
+    "allow-wallet-create-wallet",
+    "allow-wallet-select-account",
+    "allow-wallet-create-account",
+    "allow-wallet-rename-account",
+    "allow-wallet-remove-account",
+    "allow-wallet-backup-seed",
+    "allow-wallet-save-backup-copy",
+    "allow-wallet-approve",
+    "allow-wallet-reject",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

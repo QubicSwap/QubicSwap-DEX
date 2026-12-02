@@ -1,97 +1,62 @@
-# QubicSwap-DEX
+# QubicSwap Desktop
 
-QubicSwap DEX is a Qubic decentralized exchange for token swaps, Qubic token trading, QX order books, Qubic share markets, QSwap liquidity, and supported Qubic asset transfers.
+Native desktop source for QubicSwap, supplied with a prebuilt Wallet interface.
 
-- [Launch QubicSwap](https://qubicswap.com)
-- [Follow QubicSwap on X](https://x.com/QubicSwap)
-- [Qubic DEX overview](https://qubicswap.com/dex)
-- [QubicSwap DEX GitHub Pages](https://qubicswap.github.io/)
-- [Swap Qubic tokens](https://qubicswap.com/swap)
-- [Browse Qubic ecosystem tokens](https://qubicswap.com/ecosystem/tokens)
-- [Explore Qubic smart contract shares](https://qubicswap.com/ecosystem/shares)
-- [Explore Qubic liquidity pools](https://qubicswap.com/earn)
+The Rust wallet, native signing code, macOS controls, capabilities and synthetic test fixtures are included. The bundled Wallet interface is compiled HTML, JavaScript and CSS under `desktop/ui/`. You can rebuild the native application with these assets and the Tauri CLI. The running application downloads Exchange as a separate signed release and verifies each Exchange asset before loading it.
 
-# Listed in the official Qubic ecosystem
+## Build
 
-Qubic.org officially lists QubicSwap as a live Community DeFi project, with a dedicated profile for the Qubic community.
-[View QubicSwap on Qubic.org](https://qubic.org/ecosystem/qubicswap).
+Install Node.js/npm, Rust and the [Tauri prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). On macOS this includes Xcode Command Line Tools. On Windows use the MSVC Rust toolchain, Visual Studio C++ Build Tools and WebView2.
 
+```sh
+npm ci
+```
 
-## Overview
+For an Exchange-enabled release, set `QUBIC_EXCHANGE_PUBLIC_KEY` in the build environment to the publisher's raw 32-byte Ed25519 public key encoded as unpadded base64url (the JWK `x` value). The default feed is `https://cdn.qubicswap.com/desktop/exchange/`. Set `QUBIC_EXCHANGE_FEED_URL` before building to use another trailing-slash HTTPS feed base or a trailing-slash HTTP base on `localhost` or `127.0.0.1` for a synthetic local feed. The app pins this configuration at compile time. A build without a key can still open Wallet settings. Keep the publisher's private signing key on the signing workstation.
 
-QubicSwap gives users direct access to Qubic markets and trading workflows from one app. It is built for Qubic token swaps, QX order book trading, Qubic share markets, QSwap liquidity, wallet connection, asset transfers, and fee review.
+On macOS:
 
-The app helps users:
+```sh
+npm run build:mac
+```
 
-- Swap Qubic tokens
-- Trade Qubic assets
-- Follow QX order book markets
-- Explore Qubic share markets
-- Access Qubic liquidity pools
-- Connect with supported Qubic wallets
-- Transfer supported Qubic assets
-- Review Qubic, QX, QSwap, and transfer fee context before wallet confirmation
+On Windows:
 
-## Qubic Token Trading
+```sh
+npm run build:windows
+```
 
-QubicSwap includes token market views for Qubic token trading, price discovery, and Qubic trade routes across supported assets.
+On Linux x64 (Debian 12):
 
-The token market surface helps users discover Qubic assets, view market context, and open trading routes for supported markets.
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev curl ca-certificates file dpkg-dev zenity
+npm run build:linux
+```
 
-[Explore Qubic token markets](https://qubicswap.com)
+The Linux command produces an amd64 `.deb`. The installed app needs GTK 3, WebKitGTK 4.1, Zenity and a verified login session managed by systemd-logind. Service-based launchers require a single live graphical user session owned by the same Linux user and matching logind’s primary-display session. Missing or ambiguous session associations disable the wallet; the selected session is never silently replaced. This package does not cover every Linux distribution or ARM64. Keep libsodium's authenticated source build selected by the Cargo lockfile; do not substitute the distribution's older library.
 
-## Qubic Token Swaps
+The resulting packages are under `desktop/src-tauri/target/release/bundle/`. Builds use the bundled Wallet assets. Exchange is downloaded at launch and uses QubicSwap's public APIs.
 
-QubicSwap includes a swap workflow for supported Qubic tokens. The swap interface keeps token inputs, balances, route context, and wallet confirmation close to the trade.
+macOS defaults to an ad hoc signature. Windows builds are unsigned unless signing credentials are supplied separately. Building successfully does not establish trusted signing or notarization.
 
-[Swap Qubic tokens](https://qubicswap.com/swap)
+## Native tests
 
-## QX Order Book Trading
+```sh
+cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+```
 
-QubicSwap supports QX trading and Qubic DEX order book views for supported token markets. Order book pages show bids, asks, market context, and recent trades for Qubic assets.
+Fixtures contain public synthetic accounts and must never receive real wallet credentials. Native source is under `desktop/src-tauri/src/` and `desktop/src-tauri/native/`. Vaults are encrypted separately from the app PIN; native caller authorization and transaction review are enforced in Rust. macOS uses native password, seed and approval controls. Windows/Linux retain the bundled wallet WebView's credential and approval flow.
 
-Examples:
+Vault import recognizes official legacy backups and Qubic.NET v2 `.dat` files written by Wallet 0.8.1 with its default Argon2id settings. Native consent precedes conversion to Qubic SDK v3; the original file and password stay unchanged. Qubic.NET accounts and watch-only addresses transfer, while contacts, templates and network-use history remain in the original wallet. Custom Qubic.NET encryption settings and its older PBKDF2 format are unsupported. Storage and backup copies remain v3 only.
 
-- [QMINE/QUS order book](https://qubicswap.com/orders/QMINE-QUS)
-- [QCAP/QUS order book](https://qubicswap.com/orders/QCAP-QUS)
-- [QDOGE/QUS order book](https://qubicswap.com/orders/QDOGE-QUS)
-- [CFB/QUS order book](https://qubicswap.com/orders/CFB-QUS)
-- [PORTAL/QUS order book](https://qubicswap.com/orders/PORTAL-QUS)
+## Repository updates
 
-## Qubic Share Markets
+This checkout is generated by `./build-desktop.swift` in the development repository. Maintainers edit that development codebase, then build to automatically refresh the local snapshot for review. The exporter replaces only `desktop/src-tauri/`, `desktop/ui/`, `desktop/resources/` and the generated root README, agent instructions, ignore file and npm manifests. The existing `docs/` website and Git history remain separate.
 
-QubicSwap includes dedicated Qubic share market views for supported smart contracts. Users can explore Qubic smart contract market data and open share trading views from the app.
+Exporting never stages, commits, pushes or uploads a release. Review the Git diff before publishing. The compiled interface and native source must be exported together.
 
-[Explore Qubic share markets](https://qubicswap.com/shares)
+## Licensing
 
-## QSwap Liquidity
+This is a local source-publication preview. QubicSwap's source and compiled-interface licensing remains to be selected before publication; this preview does not grant additional rights. Existing third-party notices are retained under `desktop/src-tauri/native/vendor/`, `desktop/src-tauri/vendor/` and `desktop/resources/licenses/`.
 
-QubicSwap includes liquidity and earn views for supported Qubic markets. The earn page helps users explore Qubic liquidity pools and QSwap liquidity workflows.
-
-[Explore Qubic liquidity pools](https://qubicswap.com/earn)
-
-## Wallet, Transfer, And Fee Support
-
-QubicSwap keeps supporting trading workflows close to the main app experience.
-
-- Wallet connection through supported Qubic wallet providers
-- Transaction signing through the connected wallet flow
-- Qubic asset transfer workflows for supported assets
-- Movement between QX and QSwap contexts when required by a trading or swap workflow
-- Visible Qubic, QX, QSwap, and transfer fee context before wallet confirmation
-
-QubicSwap does not require users to enter a seed phrase into the app.
-
-## Frequently Asked Questions
-
-| Question | Answer |
-| --- | --- |
-| What is QubicSwap? | QubicSwap is a decentralized exchange interface for the Qubic Chain. It brings Qubic token trading, token swaps, order book trading, Qubic smart contract markets, and liquidity pools into one app. |
-| Is QubicSwap a Qubic DEX? | Yes. QubicSwap is a Qubic DEX interface for Qubic token swaps, QX order book trading, Qubic share markets, and QSwap liquidity. |
-| Can I swap Qubic tokens on QubicSwap? | Yes. Use the [QubicSwap token swap interface](https://qubicswap.com/swap) to swap supported Qubic ecosystem tokens. |
-| Does QubicSwap support order book trading? | Yes. QubicSwap includes Qubic DEX order book views for supported markets with bids, asks, recent trades, and trading context. |
-| Can I trade Qubic shares on QubicSwap? | Yes. QubicSwap includes [Qubic share markets](https://qubicswap.com/shares) for supported smart contracts. |
-| Does QubicSwap have liquidity pools? | Yes. QubicSwap includes [Qubic liquidity pool and earn views](https://qubicswap.com/earn) for supported Qubic markets. |
-| Does QubicSwap support QSwap and QX trading workflows? | Yes. QubicSwap supports QSwap liquidity and token swap workflows together with QX trading and Qubic DEX order book views. |
-| Can I transfer Qubic assets on QubicSwap? | Yes. QubicSwap includes transfer workflows for supported Qubic assets and can move assets between QX and QSwap contexts when a trading or swap workflow requires it. |
-| How does QubicSwap handle fees? | QubicSwap shows relevant Qubic, QX, QSwap, and transfer fee context before wallet confirmation. Protocol and smart contract fees remain part of the underlying Qubic workflows. |
+[Live exchange](https://qubicswap.com) · [Project website](https://qubicswap.github.io/)

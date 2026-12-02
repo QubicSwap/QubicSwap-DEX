@@ -1,0 +1,14 @@
+{
+  "name": "qubicswap-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "tauri": "cd desktop && tauri",
+    "build:mac": "npm run tauri -- build --bundles app -- --locked",
+    "build:windows": "npm run tauri -- build --bundles nsis -- --locked",
+    "build:linux": "npm run tauri -- build --bundles deb -- --locked"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6"
+  }
+}
