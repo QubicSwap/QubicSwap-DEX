@@ -1,4 +1,4 @@
-[![QubicSwap on desktop — a decentralized exchange to swap and trade assets on Qubic](docs/assets/desktop.png)](https://qubicswap.com/about)
+[![QubicSwap on desktop — a decentralized exchange to swap and trade assets on Qubic](docs/assets/desktop.png)](https://qubicswap.com/download)
 
 <p align="center">
   <a href="https://qubicswap.com/"><strong>Launch Web App ↗</strong></a> &nbsp; · &nbsp;
@@ -13,8 +13,6 @@
 | Create a Qubic wallet or import one you already use. | Keep multiple wallets together in a password-protected profile. | Review each transaction before the app signs it on your device. |
 
 ## Install on desktop
-
-> **Desktop Exchange availability** · At the launch of v0.1.0, the Exchange feed is offline. You can manage wallet profiles locally and [trade in the web app](https://qubicswap.com/). Once the feed is live, reopen QubicSwap to load Exchange.
 
 | Platform | Download v0.1.0 | Installation |
 | --- | --- | --- |
@@ -99,8 +97,4 @@ Vault import recognizes official legacy backups and Qubic.NET v2 `.dat` files wr
 
 </details>
 
-## Licensing
-
-QubicSwap's source and compiled-interface licensing remains to be selected. Publication grants no additional rights. Third-party notices are retained under [native vendor](desktop/src-tauri/native/vendor/), [Rust vendor](desktop/src-tauri/vendor/) and [resources](desktop/resources/licenses/).
-
-[Live exchange](https://qubicswap.com) · [Project website](https://qubicswap.github.io/)
+[Live exchange](https://qubicswap.com)
