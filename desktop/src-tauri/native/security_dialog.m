@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef void (*QSPasswordCallback)(void *, const uint8_t *, size_t);
+typedef void (*QSPasswordCallback)(void *, const uint8_t *, size_t, int);
 
 static NSColor *QSColor(unsigned rgb) {
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
@@ -46,11 +46,13 @@ static __weak id QSActiveNativeDialog;
 - (void)begin;
 - (void)finish;
 - (void)containFocus;
+- (BOOL)handleDialogEvent:(NSEvent *)event;
 @end
 
 @implementation QSNativeOverlay
 - (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)handleDialogEvent:(NSEvent *)event { (void)event; return NO; }
 - (void)cancelOperation:(id)sender { [self.owner cancel:sender]; }
 - (instancetype)initWithParent:(NSWindow *)parent owner:(id)owner height:(CGFloat)height {
     self = [super initWithFrame:parent.contentView.bounds];
@@ -120,9 +122,13 @@ static __weak id QSActiveNativeDialog;
     [parent.contentView addSubview:self positioned:NSWindowAbove relativeTo:nil];
     [self resizeSubviewsWithOldSize:self.bounds.size];
     __weak QSNativeOverlay *weakSelf = self;
-    self.eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+    NSEventMask events = NSEventMaskKeyDown | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+        NSEventMaskOtherMouseDown;
+    self.eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:events handler:^NSEvent *(NSEvent *event) {
         QSNativeOverlay *overlay = weakSelf;
         if (!overlay || event.window != overlay.parent) return event;
+        if ([overlay handleDialogEvent:event]) return nil;
+        if (event.type != NSEventTypeKeyDown) return event;
         [overlay containFocus];
         if (event.keyCode == 53) { [overlay.owner cancel:nil]; return nil; }
         if (event.keyCode == 36 || event.keyCode == 76) {
@@ -200,6 +206,7 @@ static BOOL QSWithPasswordBytes(NSString *value, void (^action)(const uint8_t *,
 @property(nonatomic, strong) NSTextField *error;
 @property(nonatomic) QSPasswordCallback callback;
 @property(nonatomic) void *callbackContext;
+@property(nonatomic) int timeoutChoice;
 @property(nonatomic) int result;
 @property(nonatomic) BOOL cancelled;
 @property(nonatomic, weak) NSWindow *panel;
@@ -221,7 +228,7 @@ static BOOL QSWithPasswordBytes(NSString *value, void (^action)(const uint8_t *,
     [self.password.window makeFirstResponder:nil];
     if (self.password) {
         BOOL encoded = QSWithPasswordBytes(self.password.stringValue, ^(const uint8_t *bytes, size_t length) {
-            self.callback(self.callbackContext, bytes, length);
+            self.callback(self.callbackContext, bytes, length, self.timeoutChoice);
         });
         self.result = encoded ? 1 : -1;
         self.password.stringValue = @"";
@@ -368,6 +375,25 @@ static QSPasswordField *QSMakePasswordField(QSSecurityDialog *owner, BOOL worksp
 }
 @end
 
+static NSImage *QSRightArrow(NSColor *color, CGFloat size) {
+    return [NSImage imageWithSize:NSMakeSize(size, size) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        CGFloat scale = size / 20;
+        [color setStroke];
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow moveToPoint:NSMakePoint(3 * scale, 10 * scale)];
+        [arrow lineToPoint:NSMakePoint(17 * scale, 10 * scale)];
+        [arrow moveToPoint:NSMakePoint(11 * scale, 4 * scale)];
+        [arrow lineToPoint:NSMakePoint(17 * scale, 10 * scale)];
+        [arrow lineToPoint:NSMakePoint(11 * scale, 16 * scale)];
+        arrow.lineWidth = 1.5 * scale;
+        arrow.lineCapStyle = NSLineCapStyleRound;
+        arrow.lineJoinStyle = NSLineJoinStyleRound;
+        [arrow stroke];
+        return YES;
+    }];
+}
+
 static NSButton *QSPrimaryButton(NSString *title, id target, SEL action) {
     NSButton *button;
     button = QSButton(title, NSZeroRect, target, action, YES, NO);
@@ -382,19 +408,7 @@ static NSButton *QSPrimaryButton(NSString *title, id target, SEL action) {
     button.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
         NSForegroundColorAttributeName: QSColor(0x082028), NSFontAttributeName: button.font
     }];
-    button.image = [NSImage imageWithSize:NSMakeSize(20, 20) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-        (void)rect;
-        [QSColor(0x082028) setStroke];
-        NSBezierPath *arrow = [NSBezierPath bezierPath];
-        [arrow moveToPoint:NSMakePoint(3, 10)]; [arrow lineToPoint:NSMakePoint(17, 10)];
-        [arrow moveToPoint:NSMakePoint(11, 4)]; [arrow lineToPoint:NSMakePoint(17, 10)];
-        [arrow lineToPoint:NSMakePoint(11, 16)];
-        arrow.lineWidth = 1.5;
-        arrow.lineCapStyle = NSLineCapStyleRound;
-        arrow.lineJoinStyle = NSLineJoinStyleRound;
-        [arrow stroke];
-        return YES;
-    }];
+    button.image = QSRightArrow(QSColor(0x082028), 20);
     button.imagePosition = NSImageRight;
     button.imageHugsTitle = NO;
     return button;
@@ -424,6 +438,7 @@ static CGFloat QSCardActions(NSButton *cancel, NSButton *confirm, CGFloat inset,
 @property(nonatomic, strong) NSTextField *context;
 - (instancetype)initWithParent:(NSWindow *)parent owner:(id)owner config:(NSDictionary *)config;
 - (CGFloat)layoutContentAtY:(CGFloat)y inset:(CGFloat)inset width:(CGFloat)width compact:(BOOL)compact;
+- (CGFloat)layoutBelowCardAtHeight:(CGFloat)height width:(CGFloat)width;
 - (CGFloat)cardWidth;
 @end
 
@@ -456,7 +471,6 @@ static CGFloat QSCardActions(NSButton *cancel, NSButton *confirm, CGFloat inset,
     if (!self.heading) return;
     CGFloat width = MAX(1, MIN(self.cardWidth, self.bounds.size.width - 48));
     CGFloat availableHeight = MAX(1, self.bounds.size.height - 48);
-    self.scroll.frame = NSMakeRect((self.bounds.size.width - width) / 2, 24, width, availableHeight);
     CGFloat innerWidth = width - 56, y = 28;
     self.heading.font = [NSFont systemFontOfSize:24 weight:NSFontWeightSemibold];
     CGFloat headingHeight = MAX(30,
@@ -468,14 +482,20 @@ static CGFloat QSCardActions(NSButton *cancel, NSButton *confirm, CGFloat inset,
     y += contextHeight + 20;
     CGFloat height = [self layoutContentAtY:y inset:28 width:innerWidth compact:innerWidth <= 450];
     CGFloat visibleHeight = MIN(height, availableHeight);
-    self.scroll.frame = NSMakeRect((self.bounds.size.width - width) / 2,
-        (self.bounds.size.height - visibleHeight) / 2, width, visibleHeight);
-    self.canvas.frame = NSMakeRect(0, 0, width, height);
-    self.body.frame = self.canvas.bounds;
+    CGFloat top = (self.bounds.size.height - visibleHeight) / 2;
+    CGFloat documentHeight = [self layoutBelowCardAtHeight:height width:width];
+    CGFloat extension = MIN(documentHeight - height, MAX(0, self.bounds.size.height - top - visibleHeight - 24));
+    self.scroll.frame = NSMakeRect((self.bounds.size.width - width) / 2, top, width, visibleHeight + extension);
+    self.canvas.frame = NSMakeRect(0, 0, width, documentHeight);
+    self.body.frame = NSMakeRect(0, 0, width, height);
 }
 - (CGFloat)layoutContentAtY:(CGFloat)y inset:(CGFloat)inset width:(CGFloat)width compact:(BOOL)compact {
     (void)inset; (void)width; (void)compact;
     return y;
+}
+- (CGFloat)layoutBelowCardAtHeight:(CGFloat)height width:(CGFloat)width {
+    (void)width;
+    return height;
 }
 @end
 
@@ -645,10 +665,80 @@ static NSButton *QSWorkspacePrimaryButton(NSString *title, id target, SEL action
 @end
 
 
+// Keep the order aligned with SIGNING_TIMEOUTS in Rust.
+static NSString *const QSTimeoutLabels[] = {
+    @"Each transaction", @"2 minutes", @"5 minutes", @"30 minutes", @"24 hours", @"Until sign-out",
+};
+static NSString *const QSTimeoutShortLabels[] = {
+    @"Each transaction", @"2m", @"5m", @"30m", @"24h", @"Sign-out",
+};
+
+static NSImage *QSTimeoutIcon(NSColor *color, CGFloat size, BOOL lock, BOOL off) {
+    return [NSImage imageWithSize:NSMakeSize(size, size) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        [color setStroke];
+        NSBezierPath *icon = [NSBezierPath bezierPath];
+        if (lock) {
+            [icon appendBezierPathWithRoundedRect:NSMakeRect(4, 10, 16, 11) xRadius:2 yRadius:2];
+            [icon moveToPoint:NSMakePoint(7, 10)];
+            [icon lineToPoint:NSMakePoint(7, 7)];
+            [icon appendBezierPathWithArcWithCenter:NSMakePoint(12, 7) radius:5
+                startAngle:180 endAngle:360 clockwise:NO];
+            [icon lineToPoint:NSMakePoint(17, 10)];
+        } else {
+            [icon appendBezierPathWithOvalInRect:NSMakeRect(3, 3, 18, 18)];
+            [icon moveToPoint:NSMakePoint(12, 7)];
+            [icon lineToPoint:NSMakePoint(12, 12)];
+            [icon lineToPoint:NSMakePoint(15, 14)];
+            if (off) {
+                [icon moveToPoint:NSMakePoint(4, 4)];
+                [icon lineToPoint:NSMakePoint(20, 20)];
+            }
+        }
+        NSAffineTransform *scale = [NSAffineTransform transform];
+        [scale scaleBy:size / 24];
+        [icon transformUsingAffineTransform:scale];
+        icon.lineWidth = 1.8 * size / 24;
+        icon.lineCapStyle = NSLineCapStyleRound;
+        icon.lineJoinStyle = NSLineJoinStyleRound;
+        [icon stroke];
+        return YES;
+    }];
+}
+
+@interface QSTimeoutPopover : QSDialogView
+@property(nonatomic) CGFloat anchor;
+@end
+
+@implementation QSTimeoutPopover
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect panel = NSInsetRect(self.bounds, .5, .5);
+    panel.origin.y += 12;
+    panel.size.height -= 12;
+    NSBezierPath *background = [NSBezierPath bezierPathWithRoundedRect:panel xRadius:8 yRadius:8];
+    [QSColor(0x131b22) setFill];
+    [QSColor(0x52616e) setStroke];
+    [background fill];
+    [background stroke];
+    NSBezierPath *pointer = [NSBezierPath bezierPath];
+    [pointer moveToPoint:NSMakePoint(self.anchor - 13, 13.5)];
+    [pointer lineToPoint:NSMakePoint(self.anchor, .5)];
+    [pointer lineToPoint:NSMakePoint(self.anchor + 13, 13.5)];
+    [pointer fill];
+    [pointer stroke];
+}
+@end
+
 @interface QSPasswordOverlay : QSCardOverlay
 @property(nonatomic, strong) NSTextField *label;
 @property(nonatomic, strong) NSButton *confirm;
 @property(nonatomic, strong) NSButton *cancel;
+@property(nonatomic, strong) NSButton *timeoutTrigger;
+@property(nonatomic, strong) QSTimeoutPopover *timeoutPopover;
+@property(nonatomic, strong) NSTextField *timeoutHeading;
+@property(nonatomic, strong) NSArray<NSButton *> *timeoutOptions;
+@property(nonatomic, strong) NSTextField *timeoutNote;
 - (instancetype)initWithParent:(NSWindow *)parent owner:(QSSecurityDialog *)owner config:(NSDictionary *)config;
 @end
 
@@ -665,20 +755,209 @@ static NSButton *QSWorkspacePrimaryButton(NSString *title, id target, SEL action
     self.cancel = QSTextButton(@"Cancel", owner, @selector(cancel:), 15.2);
     self.cancel.keyEquivalent = @"\e";
     [self.body addSubview:self.cancel];
+    if (self.transactionPresentation) {
+        NSNumber *choice = config[@"signingTimeoutIndex"];
+        NSInteger index = choice.integerValue;
+        NSUInteger count = sizeof QSTimeoutLabels / sizeof *QSTimeoutLabels;
+        if (![choice isKindOfClass:NSNumber.class] || index < 0 || (NSUInteger)index >= count) return nil;
+        owner.timeoutChoice = (int)index;
+
+        // The card and popover scroll together, with the popover outside the card.
+        QSCard(self.body);
+        self.body.layer.backgroundColor = self.scroll.layer.backgroundColor;
+        self.body.layer.cornerRadius = self.scroll.layer.cornerRadius;
+        self.scroll.drawsBackground = NO;
+        self.scroll.layer.backgroundColor = NSColor.clearColor.CGColor;
+        self.scroll.layer.borderWidth = 0;
+        self.scroll.layer.cornerRadius = 0;
+
+        self.timeoutTrigger = QSTextButton(@"", self, @selector(toggleTimeout:), 15.2);
+        self.timeoutTrigger.imagePosition = NSImageLeft;
+        self.timeoutTrigger.imageHugsTitle = YES;
+        [self.body addSubview:self.timeoutTrigger];
+        self.timeoutPopover = [[QSTimeoutPopover alloc] initWithFrame:NSZeroRect];
+        self.timeoutPopover.hidden = YES;
+        [self.canvas addSubview:self.timeoutPopover];
+
+        self.timeoutHeading = QSText(@"Lock the wallet after", NSZeroRect, 16, QSColor(0xf8f9fa));
+        self.timeoutHeading.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+        self.timeoutHeading.selectable = NO;
+        [self.timeoutPopover addSubview:self.timeoutHeading];
+        NSMutableArray *options = [NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger option = 0; option < count; option++) {
+            NSButton *button = QSTextButton(@"", self, @selector(chooseTimeout:), 12.5);
+            button.tag = (NSInteger)option;
+            button.imagePosition = NSImageAbove;
+            button.cell.wraps = YES;
+            button.accessibilityLabel = QSTimeoutLabels[option];
+            [self.timeoutPopover addSubview:button];
+            [options addObject:button];
+        }
+        self.timeoutOptions = options;
+        self.timeoutNote = QSText(@"Until sign-out keeps signing unlocked when your Mac locks. "
+            @"Anyone who can unlock your Mac session can approve transactions. Sleep locks signing.",
+            NSZeroRect, 12.5, QSColor(0x9aa4ae));
+        self.timeoutNote.selectable = NO;
+        self.timeoutNote.lineBreakMode = NSLineBreakByWordWrapping;
+        [self.timeoutPopover addSubview:self.timeoutNote];
+        self.timeoutOptions.lastObject.accessibilityHelp = self.timeoutNote.stringValue;
+        [self updateTimeoutSelection];
+    }
     return self;
+}
+- (void)begin {
+    [super begin];
+    self.timeoutTrigger.focusRingType = NSFocusRingTypeExterior;
+    for (NSButton *button in self.timeoutOptions) button.focusRingType = NSFocusRingTypeExterior;
+}
+- (NSArray<NSView *> *)focusViews {
+    NSArray<NSView *> *views = [super focusViews];
+    return self.timeoutPopover && !self.timeoutPopover.hidden ?
+        [views arrayByAddingObjectsFromArray:self.timeoutOptions] : views;
+}
+- (void)updateTimeoutSelection {
+    QSSecurityDialog *dialog = self.owner;
+    NSUInteger selected = (NSUInteger)dialog.timeoutChoice;
+    NSColor *accent = QSColor(0x36d8eb), *muted = QSColor(0xc2ced9);
+    NSColor *triggerColor = QSColor(0xadb5bd);
+    self.timeoutTrigger.attributedTitle = [[NSAttributedString alloc]
+        initWithString:QSTimeoutShortLabels[selected] attributes:@{
+            NSFontAttributeName: self.timeoutTrigger.font, NSForegroundColorAttributeName: triggerColor,
+            NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle),
+            NSUnderlineColorAttributeName: QSColor(0x6a6b6c),
+        }];
+    self.timeoutTrigger.image = QSTimeoutIcon(triggerColor, 24, NO, NO);
+    self.timeoutTrigger.accessibilityLabel = [@"Signing lock, " stringByAppendingString:QSTimeoutLabels[selected]];
+    NSMutableParagraphStyle *center = [[NSMutableParagraphStyle alloc] init];
+    center.alignment = NSTextAlignmentCenter;
+    for (NSButton *button in self.timeoutOptions) {
+        NSUInteger index = (NSUInteger)button.tag;
+        BOOL active = index == selected;
+        NSColor *color = active ? accent : muted;
+        // Reserve the same height for the icons above each label.
+        NSString *text = index == 0 ? @"Each\ntransaction" :
+            [QSTimeoutShortLabels[index] stringByAppendingString:@"\n\u00a0"];
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:active ? NSFontWeightSemibold : NSFontWeightRegular],
+            NSForegroundColorAttributeName: color, NSParagraphStyleAttributeName: center,
+        }];
+        button.image = QSTimeoutIcon(color, 22, index == 0, index == self.timeoutOptions.count - 1);
+        button.accessibilitySelected = active;
+        button.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+- (void)setTimeoutOpen:(BOOL)open restoreFocus:(BOOL)restoreFocus {
+    self.timeoutPopover.hidden = !open;
+    self.timeoutTrigger.accessibilityExpanded = open;
+    [self resizeSubviewsWithOldSize:self.bounds.size];
+    if (open) {
+        [self.timeoutPopover scrollRectToVisible:self.timeoutPopover.bounds];
+    } else if (restoreFocus || [[self focusedView] isDescendantOf:self.timeoutPopover]) {
+        [self.timeoutTrigger scrollRectToVisible:self.timeoutTrigger.bounds];
+        [self.parent makeFirstResponder:self.timeoutTrigger];
+    }
+}
+- (void)toggleTimeout:(id)sender {
+    (void)sender;
+    [self setTimeoutOpen:self.timeoutPopover.hidden restoreFocus:YES];
+}
+- (void)chooseTimeout:(NSButton *)sender {
+    ((QSSecurityDialog *)self.owner).timeoutChoice = (int)sender.tag;
+    [self updateTimeoutSelection];
+    [self setTimeoutOpen:NO restoreFocus:YES];
+}
+- (BOOL)handleDialogEvent:(NSEvent *)event {
+    if (!self.timeoutPopover) return NO;
+    BOOL open = !self.timeoutPopover.hidden;
+    if (event.type == NSEventTypeKeyDown) {
+        if (open && event.keyCode == 53) {
+            [self setTimeoutOpen:NO restoreFocus:YES];
+            return YES;
+        }
+        NSView *focused = [self focusedView];
+        if ((event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49) &&
+            (focused == self.timeoutTrigger || (open && [self.timeoutOptions containsObject:(NSButton *)focused]))) {
+            [(NSButton *)focused performClick:nil];
+            return YES;
+        }
+    } else if (open) {
+        NSPoint point = event.locationInWindow;
+        NSRect popover = NSIntersectionRect(self.timeoutPopover.bounds, self.timeoutPopover.visibleRect);
+        NSRect trigger = NSIntersectionRect(self.timeoutTrigger.bounds, self.timeoutTrigger.visibleRect);
+        if (!NSPointInRect([self.timeoutPopover convertPoint:point fromView:nil], popover) &&
+            !NSPointInRect([self.timeoutTrigger convertPoint:point fromView:nil], trigger)) {
+            // Let the click reach its target before closing the panel can move the scrolled card.
+            [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode] block:^{
+                [self setTimeoutOpen:NO restoreFocus:NO];
+            }];
+        }
+    }
+    return NO;
 }
 - (CGFloat)layoutContentAtY:(CGFloat)y inset:(CGFloat)inset width:(CGFloat)width compact:(BOOL)compact {
     (void)compact;
     QSSecurityDialog *dialog = self.owner;
     self.label.frame = NSMakeRect(inset, y, width, 18);
     dialog.password.frame = NSMakeRect(inset, y + 27, width, 48);
-    return QSCardActions(self.cancel, self.confirm, inset, y + 95, width) + 28;
+    CGFloat end = QSCardActions(self.cancel, self.confirm, inset, y + 95, width);
+    if (self.timeoutTrigger) {
+        CGFloat triggerWidth = MIN(width, MAX(68, ceil(self.timeoutTrigger.cell.cellSize.width) + 8));
+        CGFloat remaining = NSWidth(self.confirm.frame) - 22 - triggerWidth;
+        if (width >= 260 && remaining >= 138) {
+            NSRect confirm = self.confirm.frame;
+            confirm.size.width = remaining;
+            self.confirm.frame = confirm;
+            self.timeoutTrigger.frame = NSMakeRect(inset + width - triggerWidth, end - 48, triggerWidth, 48);
+        } else {
+            self.timeoutTrigger.frame = NSMakeRect(inset + width - triggerWidth, end + 6, triggerWidth, 42);
+            end = NSMaxY(self.timeoutTrigger.frame);
+        }
+    }
+    return end + 28;
+}
+- (CGFloat)layoutBelowCardAtHeight:(CGFloat)height width:(CGFloat)width {
+    if (!self.timeoutPopover || self.timeoutPopover.hidden) return height;
+    CGFloat panelWidth = MAX(1, MIN(408, width - 16));
+    CGFloat x = MAX(0, width - panelWidth - 8), y = NSMaxY(self.timeoutTrigger.frame) + 8;
+    self.timeoutPopover.anchor = MIN(panelWidth - 22, MAX(22, NSMidX(self.timeoutTrigger.frame) - x));
+    NSUInteger columns = panelWidth >= 380 ? 6 : panelWidth >= 260 ? 3 : panelWidth >= 180 ? 2 : 1;
+    CGFloat headingWidth = MAX(1, panelWidth - 32);
+    CGFloat headingHeight = QSTextHeight(self.timeoutHeading.stringValue, headingWidth, 16);
+    self.timeoutHeading.frame = NSMakeRect(16, 25, headingWidth, headingHeight);
+    CGFloat rowY = NSMaxY(self.timeoutHeading.frame) + 5, buttonX = 12;
+    CGFloat buttonWidth = (panelWidth - 24) / columns;
+    if (columns == 6) buttonWidth = (panelWidth - 24 - 80 - 64) / 4;
+    for (NSButton *button in self.timeoutOptions) {
+        NSUInteger index = (NSUInteger)button.tag;
+        CGFloat optionWidth = buttonWidth;
+        if (columns == 6 && index == 0) optionWidth = 80;
+        if (columns == 6 && index == self.timeoutOptions.count - 1) optionWidth = 64;
+        button.frame = NSMakeRect(buttonX, rowY + (index / columns) * 63, optionWidth, 60);
+        buttonX = (index + 1) % columns == 0 ? 12 : buttonX + optionWidth;
+    }
+    CGFloat noteY = NSMaxY(self.timeoutOptions.lastObject.frame) + 8;
+    CGFloat noteHeight = ceil([self.timeoutNote.cell cellSizeForBounds:NSMakeRect(0, 0, headingWidth, CGFLOAT_MAX)].height);
+    self.timeoutNote.frame = NSMakeRect(16, noteY, headingWidth, noteHeight);
+    CGFloat panelHeight = NSMaxY(self.timeoutNote.frame) + 12;
+    self.timeoutPopover.frame = NSMakeRect(x, y, panelWidth, panelHeight);
+    self.timeoutPopover.needsDisplay = YES;
+    return y + panelHeight;
 }
 @end
-static NSString *QSReviewContract(id index) {
+static NSString *QSReviewContractName(id index) {
     NSDictionary *names = @{@"1":@"QX", @"2":@"Quottery", @"4":@"QUtil", @"10":@"QVault", @"11":@"MSVAULT", @"12":@"QBay", @"13":@"QSWAP", @"14":@"Nostromo", @"18":@"QIP", @"19":@"QRaffle", @"24":@"Pulse", @"26":@"QUsino", @"27":@"Escrow", @"30":@"QTreat"};
-    NSString *number = [index description], *name = names[number];
-    return name ? [NSString stringWithFormat:@"%@ (#%@)", name, number] : [@"Contract #" stringByAppendingString:number];
+    return names[[index description]];
+}
+
+static NSDecimalNumber *QSReviewSellFee(NSDecimalNumber *total) {
+    // Match QX's full-fill estimate, including its overflow-safe branch.
+    NSDecimalNumberHandler *floor = [NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode:NSRoundDown scale:0
+        raiseOnExactness:NO raiseOnOverflow:YES raiseOnUnderflow:YES raiseOnDivideByZero:YES];
+    NSDecimalNumber *commission = [total compare:[NSDecimalNumber decimalNumberWithString:@"3074457345618"]] == NSOrderedAscending
+        ? [[total decimalNumberByMultiplyingBy:[NSDecimalNumber decimalNumberWithString:@"3000000"]]
+            decimalNumberByDividingBy:[NSDecimalNumber decimalNumberWithString:@"1000000000"] withBehavior:floor]
+        : [total decimalNumberByDividingBy:[NSDecimalNumber decimalNumberWithString:@"333"] withBehavior:floor];
+    return [commission decimalNumberByAdding:NSDecimalNumber.one];
 }
 
 static NSView *QSReviewDivider(NSView *parent) {
@@ -708,6 +987,8 @@ static NSView *QSReviewDivider(NSView *parent) {
 @property(nonatomic, strong) NSButton *confirm;
 @property(nonatomic, strong) NSButton *cancel;
 @property(nonatomic, strong) NSButton *close;
+@property(nonatomic, strong) NSButton *locateFile;
+@property(nonatomic, strong) NSURL *profileFileURL;
 - (instancetype)initWithParent:(NSWindow *)parent owner:(QSSecurityDialog *)owner config:(NSDictionary *)config;
 @end
 
@@ -733,6 +1014,20 @@ static NSView *QSReviewDivider(NSView *parent) {
         }
         self.labels = labels;
         self.values = values;
+        NSString *profileFilePath = config[@"profileFilePath"];
+        if ([profileFilePath isKindOfClass:NSString.class]) {
+            self.profileFileURL = [NSURL fileURLWithPath:profileFilePath isDirectory:NO];
+            NSColor *accent = QSColor(0x66f6ff);
+            self.locateFile = QSTextButton(@"Locate", self, @selector(revealProfileFile:), 13);
+            self.locateFile.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+            self.locateFile.attributedTitle = [[NSAttributedString alloc] initWithString:@"Locate"
+                attributes:@{NSForegroundColorAttributeName: accent, NSFontAttributeName: self.locateFile.font}];
+            self.locateFile.image = QSRightArrow(accent, 16);
+            self.locateFile.imagePosition = NSImageRight;
+            self.locateFile.imageHugsTitle = YES;
+            self.locateFile.toolTip = self.locateFile.accessibilityLabel = @"Locate profile file in Finder";
+            [self.details addSubview:self.locateFile];
+        }
     }
     NSString *kind = config[@"kind"];
     BOOL cancellingOrder = [kind isEqualToString:@"Cancel bid order"] || [kind isEqualToString:@"Cancel ask order"];
@@ -740,6 +1035,7 @@ static NSView *QSReviewDivider(NSView *parent) {
     BOOL sell = [kind isEqualToString:@"Place ask order"] || (self.transactionPresentation && [kind isEqualToString:@"Cancel ask order"]);
     NSString *asset = nil;
     NSString *confirmTitle = nil;
+    NSString *fee = nil;
     if (self.transactionPresentation) {
         // These strings come only from Rust's immutable transaction decoder.
         NSMutableDictionary *terms = [NSMutableDictionary dictionary];
@@ -775,6 +1071,8 @@ static NSView *QSReviewDivider(NSView *parent) {
             NSDecimalNumber *expected = buy && !cancellingOrder ? total : NSDecimalNumber.zero;
             if ([[NSDecimalNumber decimalNumberWithString:terms[@"Amount (QU)"]] compare:expected] != NSOrderedSame)
                 number(@"Transaction amount", @"Amount (QU)", @"QUS");
+            if (sell && !cancellingOrder)
+                fee = [[format stringFromNumber:QSReviewSellFee(total)] stringByAppendingString:@" QU"];
             attachedAmountShown = YES;
         } else if ([@[@"Send QUBIC", @"Transfer asset", @"Transfer NFT"] containsObject:kind]) {
             self.heading.stringValue = @"Transfer Confirmation";
@@ -783,17 +1081,18 @@ static NSView *QSReviewDivider(NSView *parent) {
             row(@"From", terms[@"Source"]);
             if ([kind isEqualToString:@"Send QUBIC"]) {
                 row(@"To", terms[@"Destination"]);
-                number(@"Amount", @"Amount (QU)", @"QUBIC");
+                number(@"Amount", @"Amount (QU)", @"QUS");
                 attachedAmountShown = YES;
             } else if ([kind isEqualToString:@"Transfer asset"]) {
                 row(@"To", terms[@"Recipient"]); number(@"Amount", @"Shares", asset);
+                if ([terms[@"Amount (QU)"] isEqualToString:@"100"]) fee = quantity(@"Amount (QU)", @"QUBIC");
             } else {
                 row(@"To", terms[@"NFT recipient"]); row(@"Amount", @"1 NFT"); row(@"NFT ID", terms[@"NFT ID"]);
             }
         } else if ([kind hasPrefix:@"Swap "]) {
             self.heading.stringValue = @"Swap Confirmation";
-            confirmTitle = @"Swap";
             BOOL fromQu = [kind isEqualToString:@"Swap exact QU for assets"] || [kind isEqualToString:@"Swap QU for exact assets"];
+            confirmTitle = [@"Swap " stringByAppendingString:fromQu ? @"QUS" : asset];
             headline = [NSString stringWithFormat:@"%@ → %@", fromQu ? @"QUS" : asset, fromQu ? asset : @"QUS"];
             if (fromQu) {
                 number([kind isEqualToString:@"Swap exact QU for assets"] ? @"QU sent (including execution fee)" : @"Max QU sent (including execution fee)", @"Amount (QU)", @"QUS");
@@ -803,6 +1102,7 @@ static NSView *QSReviewDivider(NSView *parent) {
                 BOOL exactAssets = [kind isEqualToString:@"Swap exact assets for QU"];
                 number(exactAssets ? @"You pay" : @"Max. sold", exactAssets ? @"Assets sent" : @"Maximum assets sent", asset);
                 number(exactAssets ? @"Min. received" : @"You receive", exactAssets ? @"Minimum QU received" : @"Exact QU received", @"QUS");
+                if ([terms[@"Amount (QU)"] isEqualToString:@"100000"]) fee = quantity(@"Amount (QU)", @"QUS execution");
             }
         } else if ([kind isEqualToString:@"Add liquidity"] || [kind isEqualToString:@"Remove liquidity"]) {
             BOOL add = [kind isEqualToString:@"Add liquidity"];
@@ -818,15 +1118,26 @@ static NSView *QSReviewDivider(NSView *parent) {
                 number(@"LP to burn", @"Liquidity shares burned", @"LP");
                 number(@"Min. QUS", @"Minimum QU received", @"QUS");
                 number([@"Min. " stringByAppendingString:asset], @"Minimum assets received", asset);
+                if ([terms[@"Amount (QU)"] isEqualToString:@"100000"]) fee = quantity(@"Amount (QU)", @"QUS");
             }
         } else if ([kind isEqualToString:@"Transfer management rights"]) {
-            self.heading.stringValue = @"Move asset";
+            self.heading.stringValue = @"Switch Contract";
             BOOL pulse = terms[@"QHEART shares"] != nil;
-            asset = pulse ? @"QHEART" : asset; headline = @""; confirmTitle = [@"Move " stringByAppendingString:asset];
-            row(@"Asset", asset);
-            row(@"From", QSReviewContract(config[@"contractIndex"]));
-            row(@"To", QSReviewContract(terms[@"New managing contract"]));
+            asset = pulse ? @"QHEART" : asset;
+            headline = @"";
+            confirmTitle = @"Switch";
+            id source = config[@"contractIndex"];
+            NSString *target = terms[@"New managing contract"];
+            NSString *sourceName = QSReviewContractName(source), *targetName = QSReviewContractName(target);
+            row(@"Token", asset);
+            row(@"From", sourceName ?: [NSString stringWithFormat:@"Contract #%@", source]);
+            row(@"To", targetName ?: [@"Contract #" stringByAppendingString:target]);
             number(@"Amount", pulse ? @"QHEART shares" : @"Shares", asset);
+            // Rust has decoded the route. QX, Quottery and Pulse to QSWAP are fee-free.
+            NSInteger from = [source integerValue], to = target.integerValue;
+            BOOL feeBearing = sourceName && targetName && from != to && from != 1 && from != 2 &&
+                (from == 24 ? to == 1 : to != 24 || [asset isEqualToString:@"QHEART"]);
+            if (feeBearing && [terms[@"Amount (QU)"] isEqualToString:@"100"]) fee = quantity(@"Amount (QU)", @"QUBIC");
         } else if ([kind isEqualToString:@"IPO bid"]) {
             self.heading.stringValue = @"Place bid";
             confirmTitle = @"Place bid";
@@ -840,7 +1151,7 @@ static NSView *QSReviewDivider(NSView *parent) {
             self.heading.stringValue = @"Create Pool";
             headline = [asset stringByAppendingString:@"/QUS"]; confirmTitle = @"Create pool";
             row(@"Asset", asset); row(@"Issuer", terms[@"Asset issuer"]);
-            number(@"Total creation fee", @"Amount (QU)", @"QUBIC"); attachedAmountShown = YES;
+            number(@"Total creation fee", @"Amount (QU)", @"QUS"); attachedAmountShown = YES;
         } else if ([kind isEqualToString:@"Issue asset"]) {
             self.heading.stringValue = @"Review the permanent record";
             headline = terms[@"Asset name"]; confirmTitle = [@"Issue " stringByAppendingString:headline];
@@ -858,29 +1169,35 @@ static NSView *QSReviewDivider(NSView *parent) {
                 BOOL public = [recipient isEqualToString:@"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB"];
                 headline = public ? @"Public Escrow offer" : @"Private Escrow offer";
                 for (NSString *side in @[@"Requested", @"Provided"]) {
-                    NSMutableArray *amounts = [NSMutableArray arrayWithObject:quantity([side stringByAppendingString:@" QU"], @"QUBIC")];
+                    NSString *qu = [side stringByAppendingString:@" QU"];
                     NSUInteger count = [terms[[side stringByAppendingString:@" assets"]] integerValue];
+                    NSMutableArray *amounts = [NSMutableArray array];
+                    if (count == 0 || ![terms[qu] isEqualToString:@"0"]) [amounts addObject:quantity(qu, @"QUS")];
                     for (NSUInteger index = 1; index <= count; index++) {
                         NSString *key = [NSString stringWithFormat:@"%@ asset %lu", side, (unsigned long)index];
                         [amounts addObject:quantity([key stringByAppendingString:@" units"], terms[key])];
                     }
-                    row([side isEqualToString:@"Requested"] ? @"You receive" : @"You provide", [amounts componentsJoinedByString:@"\n"]);
+                    row([side isEqualToString:@"Requested"] ? @"You receive" : @"You provide", [amounts componentsJoinedByString:@" + "]);
                 }
                 if (!public) row(@"Recipient", recipient);
             } else {
+                NSCharacterSet *nonDigit = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
                 for (NSDictionary *field in config[@"fields"]) {
                     NSString *label = field[@"label"];
-                    if (([label hasPrefix:@"You provide "] || [label hasPrefix:@"You receive "] || [label hasPrefix:@"Offer provides "] || [label hasPrefix:@"Offer requests "]) && ![label hasSuffix:@" issuer"])
-                        row([label stringByReplacingOccurrencesOfString:@" (raw units)" withString:@""], field[@"value"]);
-                    else if ([label isEqualToString:@"Offer maker"] || [label isEqualToString:@"Offer recipient"] || [label containsString:@"fee"])
-                        row(label, field[@"value"]);
+                    BOOL tradeAmount = ([label hasPrefix:@"You provide "] || [label hasPrefix:@"You receive "] ||
+                        [label hasPrefix:@"Offer provides "] || [label hasPrefix:@"Offer requests "]) && ![label hasSuffix:@" issuer"];
+                    if (tradeAmount || [label isEqualToString:@"Offer maker"] || [label isEqualToString:@"Offer recipient"] || [label containsString:@"fee"]) {
+                        NSString *value = field[@"value"];
+                        if (value.length && [value rangeOfCharacterFromSet:nonDigit].location == NSNotFound)
+                            value = [format stringFromNumber:[NSDecimalNumber decimalNumberWithString:value]];
+                        row([label stringByReplacingOccurrencesOfString:@" (raw units)" withString:@""], value);
+                    }
                 }
             }
         }
-        if (!attachedAmountShown && ![terms[@"Amount (QU)"] isEqualToString:@"0"]) {
-            NSString *label = [kind isEqualToString:@"Transfer asset"] || [kind isEqualToString:@"Transfer management rights"] ? @"Fee" :
-                [kind containsString:@"Escrow offer"] ? @"QU sent (trade amount and fees)" : @"Transaction amount";
-            number(label, @"Amount (QU)", @"QUBIC");
+        if (!attachedAmountShown && !fee && ![terms[@"Amount (QU)"] isEqualToString:@"0"]) {
+            BOOL escrow = [kind containsString:@"Escrow offer"];
+            number(escrow ? @"QU sent (trade amount and fees)" : @"Transaction amount", @"Amount (QU)", escrow ? @"QUS" : @"QUBIC");
         }
         self.summary = [[QSDialogView alloc] initWithFrame:NSZeroRect];
         [self.body addSubview:self.summary];
@@ -973,7 +1290,6 @@ static NSView *QSReviewDivider(NSView *parent) {
         [self.body addSubview:self.close];
         for (NSButton *button in @[self.cancel, self.confirm]) {
             button.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
-            button.layer.cornerRadius = 23;
             button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title attributes:@{
                 NSForegroundColorAttributeName: QSColor(0xf8f9fa), NSFontAttributeName: button.font
             }];
@@ -983,28 +1299,54 @@ static NSView *QSReviewDivider(NSView *parent) {
         self.confirm.layer.backgroundColor = QSColor(buy ? 0x28a745 : 0xff6b6b).CGColor;
         self.confirm.image = nil;
         self.confirm.alignment = NSTextAlignmentCenter;
+        if (fee) {
+            NSString *caption = [NSString stringWithFormat:@"+ %@ fee", fee];
+            NSMutableAttributedString *title = [self.confirm.attributedTitle mutableCopy];
+            [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:caption]
+                attributes:@{NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.8],
+                    NSFontAttributeName: [NSFont systemFontOfSize:11]}]];
+            NSMutableParagraphStyle *center = [[NSMutableParagraphStyle alloc] init];
+            center.alignment = NSTextAlignmentCenter;
+            [title addAttribute:NSParagraphStyleAttributeName value:center range:NSMakeRange(0, title.length)];
+            self.confirm.cell.wraps = YES;
+            self.confirm.attributedTitle = title;
+            self.confirm.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", confirmTitle, caption];
+        }
     }
     return self;
+}
+- (void)revealProfileFile:(id)sender {
+    (void)sender;
+    QSSecurityDialog *owner = self.owner;
+    if (![self.profileFileURL checkResourceIsReachableAndReturnError:NULL]) {
+        owner.error.stringValue = @"Could not locate the profile file.";
+        return;
+    }
+    owner.error.stringValue = @"";
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.profileFileURL]];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     if (!self.transactionPresentation) {
         [super resizeSubviewsWithOldSize:oldSize];
         return;
     }
-    CGFloat width = MAX(1, MIN(448, self.bounds.size.width - 48));
+    CGFloat viewportWidth = NSWidth(self.bounds);
+    BOOL compact = viewportWidth < 640;
+    CGFloat width = MAX(1, MIN(448, viewportWidth - 24));
     CGFloat availableHeight = MAX(1, self.bounds.size.height - 48);
-    CGFloat inset = width < 360 ? 20 : 24;
+    CGFloat inset = compact ? 20 : 24;
     CGFloat innerWidth = MAX(1, width - 2 * inset);
     CGFloat titleWidth = MAX(1, innerWidth - 38);
-    self.heading.font = [NSFont systemFontOfSize:width < 360 ? 22 : 24 weight:NSFontWeightSemibold];
+    self.heading.font = [NSFont systemFontOfSize:viewportWidth < 360 ? 22 : 24 weight:NSFontWeightSemibold];
     CGFloat titleHeight = ceil([self.heading.cell cellSizeForBounds:NSMakeRect(0, 0, titleWidth, CGFLOAT_MAX)].height);
     CGFloat headerHeight = MAX(26, titleHeight);
     self.heading.frame = NSMakeRect(inset, 24 + (headerHeight - titleHeight) / 2, titleWidth, titleHeight);
     self.close.frame = NSMakeRect(width - inset - 26, 24 + (headerHeight - 26) / 2, 26, 26);
     CGFloat dividerY = 24 + headerHeight + 16;
     self.headerDivider.frame = NSMakeRect(inset, dividerY, innerWidth, 1);
-    CGFloat height = [self layoutContentAtY:dividerY + 21 inset:inset width:innerWidth compact:NO];
+    CGFloat height = [self layoutContentAtY:dividerY + 21 inset:inset width:innerWidth compact:compact];
     CGFloat visibleHeight = MIN(height, availableHeight);
+    self.shell.layer.cornerRadius = self.scroll.layer.cornerRadius = viewportWidth <= 520 ? 18 : 16;
     self.shell.frame = NSMakeRect((self.bounds.size.width - width) / 2,
         (self.bounds.size.height - visibleHeight) / 2, width, visibleHeight);
     self.scroll.frame = self.shell.bounds;
@@ -1035,12 +1377,23 @@ static NSView *QSReviewDivider(NSView *parent) {
             }
             NSTextField *label = self.summaryLabels[index], *value = self.summaryValues[index];
             CGFloat labelWidth = MIN(MAX(52, ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].width)), width * 0.5);
-            CGFloat valueWidth = MAX(1, width - labelWidth - 16);
+            NSString *text = value.stringValue;
+            BOOL address = text.length == 60 && value.lineBreakMode == NSLineBreakByCharWrapping;
+            CGFloat valueWidth = MAX(1, width - labelWidth - (compact && address ? 4 : 16));
+            if (address) {
+                NSDictionary *attributes = @{NSFontAttributeName:value.font};
+                // Tighten the field around two balanced address lines when the whole address cannot fit.
+                if (ceil([text sizeWithAttributes:attributes].width) + 6 > valueWidth) {
+                    CGFloat firstHalf = [[text substringToIndex:30] sizeWithAttributes:attributes].width;
+                    CGFloat secondHalf = [[text substringFromIndex:30] sizeWithAttributes:attributes].width;
+                    valueWidth = MIN(valueWidth, ceil(MAX(firstHalf, secondHalf)) + 6);
+                }
+            }
             CGFloat labelHeight = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, labelWidth, CGFLOAT_MAX)].height);
             CGFloat valueHeight = ceil([value.cell cellSizeForBounds:NSMakeRect(0, 0, valueWidth, CGFLOAT_MAX)].height);
             CGFloat height = MAX(20, MAX(labelHeight, valueHeight));
             label.frame = NSMakeRect(0, rowY + (height - labelHeight) / 2, labelWidth, labelHeight);
-            value.frame = NSMakeRect(labelWidth + 16, rowY + (height - valueHeight) / 2, valueWidth, valueHeight);
+            value.frame = NSMakeRect(width - valueWidth, rowY + (height - valueHeight) / 2, valueWidth, valueHeight);
             rowY += height;
         }
         self.summary.frame = NSMakeRect(inset, y, width, rowY);
@@ -1049,17 +1402,30 @@ static NSView *QSReviewDivider(NSView *parent) {
             self.footerDivider.frame = NSMakeRect(inset, y, width, 1);
             y += 17;
         }
-        CGFloat cancelWidth = ceil([self.cancel.attributedTitle size].width) + 34;
-        CGFloat confirmWidth = ceil([self.confirm.attributedTitle size].width) + 34;
-        if (cancelWidth + confirmWidth + 12 > width) {
-            self.cancel.frame = NSMakeRect(inset, y, width, 46);
-            self.confirm.frame = NSMakeRect(inset, y + 58, width, 46);
-            y += 104;
+        CGFloat gap = compact ? 8 : 12;
+        CGFloat padding = compact ? 16 : 34;
+        CGFloat cancelWidth = ceil([self.cancel.attributedTitle size].width) + padding;
+        CGFloat confirmWidth = ceil([self.confirm.attributedTitle size].width) + padding;
+        BOOL hasFee = [self.confirm.attributedTitle.string containsString:@"\n"];
+        CGFloat buttonHeight = hasFee ? (compact ? 50 : 53) : 46;
+        CGFloat extra = width - cancelWidth - confirmWidth - gap;
+        if (extra < 0) {
+            CGFloat confirmHeight = MAX(buttonHeight,
+                ceil([self.confirm.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height) + 16);
+            self.cancel.frame = NSMakeRect(inset, y, width, buttonHeight);
+            self.confirm.frame = NSMakeRect(inset, y + buttonHeight + gap, width, confirmHeight);
         } else {
-            self.cancel.frame = NSMakeRect(inset + width - cancelWidth - confirmWidth - 12, y, cancelWidth, 46);
-            self.confirm.frame = NSMakeRect(inset + width - confirmWidth, y, confirmWidth, 46);
-            y += 46;
+            if (compact) {
+                CGFloat extraConfirm = floor(extra * 0.6);
+                confirmWidth += extraConfirm;
+                cancelWidth += extra - extraConfirm;
+            }
+            self.cancel.frame = NSMakeRect(inset + width - cancelWidth - confirmWidth - gap, y, cancelWidth, buttonHeight);
+            self.confirm.frame = NSMakeRect(inset + width - confirmWidth, y, confirmWidth, buttonHeight);
         }
+        self.cancel.layer.cornerRadius = NSHeight(self.cancel.frame) / 2;
+        self.confirm.layer.cornerRadius = NSHeight(self.confirm.frame) / 2;
+        y = NSMaxY(self.confirm.frame);
         ((QSSecurityDialog *)self.owner).error.frame = NSMakeRect(inset, y + 8, width, 0);
         return y + 24;
     }
@@ -1069,14 +1435,29 @@ static NSView *QSReviewDivider(NSView *parent) {
     rowY += kindHeight + 20;
     for (NSUInteger index = 0; index < self.labels.count; index++) {
         NSTextField *label = self.labels[index], *value = self.values[index];
-        BOOL stacked = compact || value.stringValue.length > 40;
+        NSButton *locate = [label.stringValue isEqualToString:@"Encrypted file"] ? self.locateFile : nil;
+        BOOL stacked = locate || compact || value.stringValue.length > 40;
         if (stacked) {
             CGFloat labelHeight = QSTextHeight(label.stringValue, contentWidth, 12);
-            CGFloat valueHeight = QSTextHeight(value.stringValue, contentWidth, 13);
+            CGFloat locateWidth = ceil(locate.cell.cellSize.width);
+            CGFloat locateGap = 6;
+            BOOL inlineLocate = locate && contentWidth - locateWidth - locateGap >= 80;
+            CGFloat valueWidth = contentWidth;
+            if (inlineLocate) {
+                CGFloat textWidth = ceil([value.stringValue sizeWithAttributes:@{NSFontAttributeName:value.font}].width) + 6;
+                valueWidth = MIN(textWidth, contentWidth - locateWidth - locateGap);
+            }
+            CGFloat valueHeight = QSTextHeight(value.stringValue, valueWidth, 13);
             label.frame = NSMakeRect(16, rowY, contentWidth, labelHeight);
-            value.frame = NSMakeRect(16, rowY + labelHeight + 6, contentWidth, valueHeight);
+            value.frame = NSMakeRect(16, rowY + labelHeight + 6, valueWidth, valueHeight);
             value.alignment = NSTextAlignmentLeft;
-            rowY += labelHeight + valueHeight + 20;
+            rowY = NSMaxY(value.frame);
+            if (locate) {
+                locate.frame = NSMakeRect(inlineLocate ? NSMaxX(value.frame) + locateGap : 16,
+                    inlineLocate ? NSMinY(value.frame) - 4 : rowY + 4, locateWidth, 24);
+                rowY = MAX(rowY, NSMaxY(locate.frame));
+            }
+            rowY += 20;
         } else {
             CGFloat labelWidth = (contentWidth - 16) * .45, valueWidth = contentWidth - 16 - labelWidth;
             CGFloat height = MAX(QSTextHeight(label.stringValue, labelWidth, 12), QSTextHeight(value.stringValue, valueWidth, 13));
@@ -1115,8 +1496,10 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             dialog.panel = parent;
             dialog.callback = callback;
             dialog.callbackContext = callbackContext;
+            dialog.timeoutChoice = -1;
             NSButton *cancel, *confirm;
             NSButton *close = nil;
+            NSButton *locateFile = nil;
             if (password && [config[@"recovery"] boolValue]) {
                 QSRecoveryPasswordOverlay *recovery = [[QSRecoveryPasswordOverlay alloc] initWithParent:parent owner:dialog config:config];
                 overlay = recovery;
@@ -1133,6 +1516,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
                 cancel = review.cancel;
                 confirm = review.confirm;
                 close = review.close;
+                locateFile = review.locateFile;
             }
             if (!overlay) return -1;
             overlay.backgroundView = transaction ? background : nil;
@@ -1140,6 +1524,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             NSMutableArray *focus = [NSMutableArray array];
             if (dialog.password) [focus addObject:dialog.password];
             if (close) [focus addObject:close];
+            if (locateFile) [focus addObject:locateFile];
             [focus addObjectsFromArray:@[cancel, confirm]];
             overlay.focusViews = focus;
             overlay.initialFocus = dialog.password ?: cancel;

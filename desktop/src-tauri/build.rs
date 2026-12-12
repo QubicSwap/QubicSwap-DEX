@@ -35,6 +35,7 @@ fn main() {
         "wallet_change_password",
         "wallet_import_wallet",
         "wallet_create_wallet",
+        "wallet_rename_profile",
         "wallet_select_account",
         "wallet_create_account",
         "wallet_rename_account",

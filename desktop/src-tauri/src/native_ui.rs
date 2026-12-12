@@ -1,7 +1,8 @@
 //! Native transaction review, password prompts and readonly recovery seed display. AppKit controls
 //! and temporary NSString values are outside Rust's guaranteed zeroization boundary.
 
-use crate::{secure_memory::ProtectedBytes, transaction};
+use crate::{secure_memory::ProtectedBytes, transaction, wallet::SigningTimeout};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Window;
 use zeroize::Zeroizing;
@@ -40,9 +41,29 @@ mod macos {
     use tauri::Manager;
     use tokio::sync::oneshot;
 
+    // Keep the order aligned with the native timeout buttons.
+    pub const SIGNING_TIMEOUTS: [SigningTimeout; 6] = [
+        SigningTimeout::EachTransaction,
+        SigningTimeout::TwoMinutes,
+        SigningTimeout::FiveMinutes,
+        SigningTimeout::ThirtyMinutes,
+        SigningTimeout::TwentyFourHours,
+        SigningTimeout::NoInactivityLock,
+    ];
+
+    pub enum PasswordEntry {
+        Recovery(Zeroizing<String>),
+        Transaction(Zeroizing<String>, SigningTimeout),
+    }
+
     pub enum DialogResult {
-        Accepted(Option<Zeroizing<String>>),
+        Accepted(Option<PasswordEntry>),
         Cancelled,
+    }
+
+    struct PasswordOutput {
+        transaction: bool,
+        entry: Option<Result<PasswordEntry, String>>,
     }
 
     // Native modal loops must start outside Tauri's event callback so quitting can reenter it.
@@ -58,7 +79,7 @@ mod macos {
             parent: *mut c_void,
             background: *mut c_void,
             public_json: *const c_char,
-            callback: extern "C" fn(*mut c_void, *const u8, usize),
+            callback: extern "C" fn(*mut c_void, *const u8, usize, c_int),
             context: *mut c_void,
         ) -> c_int;
         fn qs_seed_dialog(
@@ -71,15 +92,32 @@ mod macos {
         pub fn qs_cancel_security_dialog();
     }
 
-    extern "C" fn receive_password(context: *mut c_void, bytes: *const u8, length: usize) {
+    extern "C" fn receive_password(
+        context: *mut c_void,
+        bytes: *const u8,
+        length: usize,
+        choice: c_int,
+    ) {
         // The native buffer lives until this callback returns and is then wiped.
-        let output = unsafe { &mut *(context as *mut Option<Result<Zeroizing<String>, String>>) };
+        let output = unsafe { &mut *(context as *mut PasswordOutput) };
         let bytes = unsafe { std::slice::from_raw_parts(bytes, length) };
-        *output = Some(
-            std::str::from_utf8(bytes)
-                .map(|value| Zeroizing::new(value.to_owned()))
-                .map_err(|_| "Native password entry returned invalid text".into()),
-        );
+        output.entry = Some((|| {
+            let value = std::str::from_utf8(bytes)
+                .map_err(|_| "Native password entry returned invalid text")?;
+            if output.transaction {
+                let timeout = SIGNING_TIMEOUTS
+                    .get(choice as usize)
+                    .ok_or("Native password entry returned an invalid signing timeout")?;
+                Ok(PasswordEntry::Transaction(
+                    Zeroizing::new(value.to_owned()),
+                    *timeout,
+                ))
+            } else if choice == -1 {
+                Ok(PasswordEntry::Recovery(Zeroizing::new(value.to_owned())))
+            } else {
+                Err("Unexpected signing timeout in recovery password entry".into())
+            }
+        })());
     }
 
     pub async fn dialog(
@@ -87,7 +125,8 @@ mod macos {
         public: serde_json::Value,
         check: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<DialogResult, String> {
-        let background = if public["transaction"].as_bool() == Some(true) {
+        let transaction = public["transaction"].as_bool() == Some(true);
+        let background = if transaction {
             let exchange = window
                 .app_handle()
                 .get_webview("main")
@@ -114,7 +153,10 @@ mod macos {
                 let parent = native_window
                     .ns_window()
                     .map_err(|error| error.to_string())?;
-                let mut password: Option<Result<Zeroizing<String>, String>> = None;
+                let mut password = PasswordOutput {
+                    transaction,
+                    entry: None,
+                };
                 let status = unsafe {
                     qs_security_dialog(
                         parent,
@@ -125,7 +167,7 @@ mod macos {
                     )
                 };
                 match status {
-                    1 => password.transpose().map(DialogResult::Accepted),
+                    1 => password.entry.transpose().map(DialogResult::Accepted),
                     0 => Ok(DialogResult::Cancelled),
                     _ => Err("Native security dialog failed".into()),
                 }
@@ -172,30 +214,57 @@ mod macos {
             .map_err(|_| "Native seed dialog closed unexpectedly".to_string())?
     }
 
-    pub async fn password(
-        window: &Window,
-        public: serde_json::Value,
-        check: impl FnOnce() -> Result<(), String> + Send + 'static,
-    ) -> Result<Option<Zeroizing<String>>, String> {
-        match dialog(window, public, check).await? {
-            DialogResult::Accepted(Some(password)) => Ok(Some(password)),
-            DialogResult::Accepted(None) => {
-                Err("Native password entry returned no password".into())
-            }
-            DialogResult::Cancelled => Ok(None),
-        }
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
 
         #[test]
         fn native_password_callback_rejects_invalid_utf8() {
-            let mut output: Option<Result<Zeroizing<String>, String>> = None;
+            let mut output = PasswordOutput {
+                transaction: false,
+                entry: None,
+            };
             let context = &mut output as *mut _ as *mut c_void;
-            receive_password(context, [0xff].as_ptr(), 1);
-            assert!(matches!(output, Some(Err(_))));
+            receive_password(context, [0xff].as_ptr(), 1, -1);
+            assert!(matches!(output.entry, Some(Err(_))));
+        }
+
+        #[test]
+        fn native_password_callback_checks_transaction_timeout_choice() {
+            let mut output = PasswordOutput {
+                transaction: true,
+                entry: None,
+            };
+            let context = &mut output as *mut _ as *mut c_void;
+            let password = b"synthetic-password";
+            for (index, expected) in [
+                SigningTimeout::EachTransaction,
+                SigningTimeout::TwoMinutes,
+                SigningTimeout::FiveMinutes,
+                SigningTimeout::ThirtyMinutes,
+                SigningTimeout::TwentyFourHours,
+                SigningTimeout::NoInactivityLock,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                receive_password(context, password.as_ptr(), password.len(), index as c_int);
+                assert!(matches!(
+                    output.entry.take(),
+                    Some(Ok(PasswordEntry::Transaction(value, timeout)))
+                        if value.as_bytes() == password && timeout == expected
+                ));
+            }
+            for index in [-1, 6] {
+                receive_password(context, password.as_ptr(), password.len(), index);
+                assert!(matches!(output.entry.take(), Some(Err(_))));
+            }
+            output.transaction = false;
+            receive_password(context, password.as_ptr(), password.len(), -1);
+            assert!(matches!(
+                output.entry.take(),
+                Some(Ok(PasswordEntry::Recovery(value))) if value.as_bytes() == password
+            ));
         }
     }
 }
@@ -227,31 +296,44 @@ pub async fn show_seed(
     }
 }
 
-pub async fn password(
+pub async fn transaction_password(
     window: &Window,
-    title: &str,
     context: &str,
-    transaction: bool,
+    signing_timeout: SigningTimeout,
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Result<Option<Zeroizing<String>>, String> {
+) -> Result<Option<(Zeroizing<String>, SigningTimeout)>, String> {
     #[cfg(target_os = "macos")]
     {
-        macos::password(
+        let choice = macos::SIGNING_TIMEOUTS
+            .iter()
+            .position(|timeout| *timeout == signing_timeout)
+            .expect("Every signing timeout has a native option");
+        match macos::dialog(
             window,
             serde_json::json!({
-                "title": title,
+                "title": "Unlock wallet",
                 "context": context,
                 "password": true,
-                "transaction": transaction,
-                "fields": [],
+                "transaction": true,
+                "signingTimeoutIndex": choice,
             }),
             check,
         )
-        .await
+        .await?
+        {
+            macos::DialogResult::Accepted(Some(macos::PasswordEntry::Transaction(
+                password,
+                timeout,
+            ))) => Ok(Some((password, timeout))),
+            macos::DialogResult::Accepted(_) => {
+                Err("Native password entry returned no password".into())
+            }
+            macos::DialogResult::Cancelled => Ok(None),
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, title, context, transaction, check);
+        let _ = (window, context, signing_timeout, check);
         Err("Native security dialogs are only available on macOS".into())
     }
 }
@@ -264,7 +346,7 @@ pub async fn recovery_password(
 ) -> Result<Option<Zeroizing<String>>, String> {
     #[cfg(target_os = "macos")]
     {
-        macos::password(
+        match macos::dialog(
             window,
             serde_json::json!({
                 "accountName": account_name,
@@ -274,7 +356,16 @@ pub async fn recovery_password(
             }),
             check,
         )
-        .await
+        .await?
+        {
+            macos::DialogResult::Accepted(Some(macos::PasswordEntry::Recovery(password))) => {
+                Ok(Some(password))
+            }
+            macos::DialogResult::Accepted(_) => {
+                Err("Native password entry returned no password".into())
+            }
+            macos::DialogResult::Cancelled => Ok(None),
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -324,8 +415,8 @@ pub async fn confirm_account_removal(
     window: &Window,
     wallet_name: &str,
     file_name: &str,
+    file_path: &Path,
     account: &crate::wallet_crypto::Account,
-    remaining: usize,
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -341,11 +432,6 @@ pub async fn confirm_account_removal(
             "Keep its recovery seed or an older backup if you may need access again."
         };
         let warning = format!("Removes this {removed} from the encrypted profile file. Other wallets and the profile password stay unchanged. Existing backups still contain this wallet. {recovery} Its on-chain address and funds are unchanged.");
-        let remaining = if remaining == 0 {
-            "0 · the profile stays available for new wallets".into()
-        } else {
-            remaining.to_string()
-        };
         match macos::dialog(
             window,
             serde_json::json!({
@@ -353,12 +439,12 @@ pub async fn confirm_account_removal(
                 "context": "Review the wallet and backup consequences",
                 "kind": "Remove wallet",
                 "password": false,
+                "profileFilePath": file_path.to_str(),
                 "fields": [
                     {"label": "Profile", "value": wallet_name},
                     {"label": "Encrypted file", "value": file_name},
                     {"label": "Wallet", "value": account.name},
                     {"label": "Identity", "value": account.identity},
-                    {"label": "Wallets remaining", "value": remaining},
                     {"label": "What happens", "value": warning},
                 ],
             }),
@@ -375,7 +461,7 @@ pub async fn confirm_account_removal(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, wallet_name, file_name, account, remaining, check);
+        let _ = (window, wallet_name, file_name, file_path, account, check);
         Err("Native removal confirmation is only available on macOS".into())
     }
 }

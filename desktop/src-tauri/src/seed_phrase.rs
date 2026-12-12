@@ -11,8 +11,8 @@ pub enum Error {
 }
 
 pub fn first_qubic_seed(phrase: &str) -> Result<ProtectedBytes, String> {
-    let invalid = "Enter a valid 12-word seed phrase";
-    if phrase.split_whitespace().count() != 12 {
+    let invalid = "Enter a valid 12- or 24-word seed phrase";
+    if !matches!(phrase.split_whitespace().count(), 12 | 24) {
         return Err(invalid.into());
     }
     qubic_seed(phrase.as_bytes(), 0).map_err(|error| match error {
@@ -80,18 +80,30 @@ mod tests {
     const PHRASE_24: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote";
 
     #[test]
-    fn imports_only_valid_12_word_phrases_for_the_first_account() {
-        let mut seed = first_qubic_seed(PHRASE).unwrap();
-        seed.with_read(|actual| {
-            assert_eq!(
-                actual,
-                b"bfgbxgveounyfdeguzpdbobmyrgyhnkcgkxoevborijidnndrdmgtik"
-            );
-            Ok(())
-        })
-        .unwrap();
+    fn imports_only_valid_12_or_24_word_phrases_for_the_first_account() {
+        for (phrase, expected) in [
+            (
+                PHRASE,
+                b"bfgbxgveounyfdeguzpdbobmyrgyhnkcgkxoevborijidnndrdmgtik",
+            ),
+            (
+                PHRASE_24,
+                b"zravkhmvoxzabwlahkhllgavqspraiaiyhqffeqnnnbfuwtnhfugvzt",
+            ),
+        ] {
+            let mut seed = first_qubic_seed(phrase).unwrap();
+            seed.with_read(|actual| {
+                assert_eq!(actual, expected);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let unsupported_length = "abandon ".repeat(17) + "agent";
+        assert!(Mnemonic::parse_in_normalized(Language::English, &unsupported_length).is_ok());
+        let invalid_24_word_checksum = "zoo ".repeat(23) + "zoo";
         for invalid in [
-            PHRASE_24,
+            unsupported_length.as_str(),
+            invalid_24_word_checksum.as_str(),
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
             "notaword abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         ] {

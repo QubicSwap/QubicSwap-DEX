@@ -24,6 +24,7 @@
     "allow-wallet-change-password",
     "allow-wallet-import-wallet",
     "allow-wallet-create-wallet",
+    "allow-wallet-rename-profile",
     "allow-wallet-select-account",
     "allow-wallet-create-account",
     "allow-wallet-rename-account",

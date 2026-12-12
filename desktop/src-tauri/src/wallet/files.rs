@@ -331,13 +331,13 @@ impl Wallet {
         wallet_id: &str,
         authenticated: AuthenticatedWallet,
         connect: bool,
-        signing_timeout: Option<SigningTimeout>,
+        timeout: Option<UnlockTimeout>,
     ) -> Result<(), String> {
         if connect {
             self.signed_out()?;
         } else {
             self.active_profile(wallet_id)?;
-            if signing_timeout.is_some() && self.pending.is_some() {
+            if matches!(timeout, Some(UnlockTimeout::Profile(_))) && self.pending.is_some() {
                 return Err(
                     "Change the signing timeout in Settings after the transaction review".into(),
                 );
@@ -390,6 +390,9 @@ impl Wallet {
         } else {
             self.data = Some(data);
         }
+        let signing_timeout = timeout.map(|choice| match choice {
+            UnlockTimeout::Profile(timeout) | UnlockTimeout::NativeTransaction(timeout) => timeout,
+        });
         if connect {
             self.enter_profile(wallet_id, signing_timeout.unwrap_or_default());
         } else {

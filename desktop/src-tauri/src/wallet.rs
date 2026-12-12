@@ -6,7 +6,9 @@ pub use commands::*;
 
 use crate::wallet_host::{hide, show};
 use crate::{
-    escrow, input, keys, native_ui,
+    escrow, input, keys,
+    lifecycle::LockEvent,
+    native_ui,
     secure_memory::ProtectedBytes,
     storage::{self, Account, WalletData, WalletInfo},
     transaction::{self, Summary},
@@ -135,6 +137,11 @@ pub enum SigningTimeout {
     ThirtyMinutes,
     TwentyFourHours,
     NoInactivityLock,
+}
+
+enum UnlockTimeout {
+    Profile(SigningTimeout),
+    NativeTransaction(SigningTimeout),
 }
 
 impl SigningTimeout {
@@ -564,6 +571,22 @@ impl Wallet {
         self.signing_timeout = SigningTimeout::default();
         self.page = "connect".into();
     }
+    fn rename_profile(&mut self, wallet_id: &str, name: &str) -> Result<(), String> {
+        self.active_profile(wallet_id)?;
+        let name = name.trim();
+        ensure_name(name)?;
+        let mut data = self.data.clone().ok_or("Wallet not configured")?;
+        let profile = data
+            .wallets
+            .iter_mut()
+            .find(|profile| profile.id == wallet_id)
+            .ok_or("Unknown profile")?;
+        if profile.name == name {
+            return Ok(());
+        }
+        profile.name = name.into();
+        self.save_data(data)
+    }
     fn select_account(&mut self, wallet_id: &str, identity: &str) -> Result<(), String> {
         self.active_profile(wallet_id)?;
         let mut data = self.data.clone().ok_or("Wallet not configured")?;
@@ -770,12 +793,27 @@ impl Wallet {
         }
         expired
     }
-    fn lock_all(&mut self, reason: &str) {
+    fn cancel_lock_operations(&mut self, reason: &str) {
         native_ui::cancel_dialogs();
         self.signer_generation += 1;
         self.cancel(reason);
+    }
+    fn lock_all(&mut self, reason: &str) {
+        self.cancel_lock_operations(reason);
         self.unlocked.clear();
         self.pending_import = None;
+    }
+    fn apply_os_lock(&mut self, event: LockEvent) {
+        match event {
+            LockEvent::FullLock => self.lock_all("Wallet locked by the operating system"),
+            #[cfg(target_os = "macos")]
+            LockEvent::MacScreenLocked => {
+                self.cancel_lock_operations("Screen locked");
+                self.unlocked
+                    .retain(|_, signer| signer.timeout == SigningTimeout::NoInactivityLock);
+                self.pending_import = None;
+            }
+        }
     }
 }
 fn emit(app: &AppHandle, wallet: &Wallet) {
@@ -816,10 +854,10 @@ pub fn install_security(app: &AppHandle) -> Result<(), String> {
     let lock_app = app.clone();
     let failure_app = app.clone();
     crate::lifecycle::install(
-        std::sync::Arc::new(move || lock_for_os_event(&lock_app)),
+        std::sync::Arc::new(move |event| lock_for_os_event(&lock_app, event)),
         std::sync::Arc::new(move |reason| {
             eprintln!("Wallet lifecycle monitoring failed: {reason}");
-            lock_for_os_event(&failure_app);
+            lock_for_os_event(&failure_app, LockEvent::FullLock);
             failure_app.exit(1);
         }),
     )?;
@@ -840,13 +878,13 @@ pub fn install_security(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| format!("Could not start wallet idle lock: {error}"))?;
     Ok(())
 }
-fn lock_for_os_event(app: &AppHandle) {
+fn lock_for_os_event(app: &AppHandle, event: LockEvent) {
     // No wallet exists during early setup; no signing secret can exist yet either.
     let Some(state) = app.try_state::<WalletState>() else {
         return;
     };
     if let Ok(mut wallet) = state.wallet() {
-        wallet.lock_all("Wallet locked by the operating system");
+        wallet.apply_os_lock(event);
         emit(app, &wallet);
         if let Some(w) = app.get_webview("wallet") {
             let _ = w.emit("wallet-os-locked", ());

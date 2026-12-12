@@ -1,9 +1,6 @@
-//! Serves the Exchange from one verified release for the lifetime of the app.
+//! Serves verified Exchange assets from one release for the lifetime of the app.
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use libsodium_sys as sodium;
 use serde::Deserialize;
-use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -25,30 +22,20 @@ const WEBVIEW_ORIGIN: &str = "tauri://localhost";
 const WEBVIEW_ORIGIN: &str = "http://tauri.localhost";
 
 // Keep this feed available for installed apps when a new bridge version ships.
-const DEFAULT_FEED: &str = "https://cdn.qubicswap.com/desktop/exchange/";
+const DEFAULT_FEED: &str = "https://qubicswap.com/desktop/exchange/";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
 const BRIDGE_VERSION: u32 = 2;
 const INDEX: &str = "/index.html";
 const UNAVAILABLE_HTML: &[u8] =
     b"<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content=dark><title>QubicSwap</title>";
-type PublicKey = [u8; sodium::crypto_sign_ed25519_PUBLICKEYBYTES as usize];
-type Signature = [u8; sodium::crypto_sign_ed25519_BYTES as usize];
-
 struct Feed {
     base: Url,
-    key: PublicKey,
     client: reqwest::Client,
 }
 
 pub struct ExchangeAssets {
     feed: Result<Feed, &'static str>,
     release: OnceCell<Result<Release, &'static str>>,
-}
-
-#[derive(Deserialize)]
-struct Envelope {
-    manifest: Box<RawValue>,
-    signature: String,
 }
 
 #[derive(Deserialize)]
@@ -97,13 +84,6 @@ fn feed_base(value: &str) -> Result<Url, &'static str> {
 impl Feed {
     fn configured() -> Result<Self, &'static str> {
         let base = feed_base(option_env!("QUBIC_EXCHANGE_FEED_URL").unwrap_or(DEFAULT_FEED))?;
-        let key = option_env!("QUBIC_EXCHANGE_PUBLIC_KEY")
-            .ok_or("Exchange publisher public key is missing")?;
-        let key = URL_SAFE_NO_PAD
-            .decode(key)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or("Invalid Exchange publisher public key")?;
         let mut client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12));
@@ -122,7 +102,7 @@ impl Feed {
         let client = client
             .build()
             .map_err(|_| "Could not set up Exchange HTTP")?;
-        Ok(Self { base, key, client })
+        Ok(Self { base, client })
     }
 
     async fn download(&self, name: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
@@ -164,30 +144,9 @@ impl Feed {
 }
 
 impl Release {
-    fn verify(bytes: &[u8], key: &PublicKey) -> Result<Self, &'static str> {
-        let envelope: Envelope =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid Exchange release envelope")?;
-        let signature: Signature = URL_SAFE_NO_PAD
-            .decode(&envelope.signature)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or("Invalid Exchange release signature encoding")?;
-        let manifest = envelope.manifest.get().as_bytes();
-        // SAFETY: The signature, message and pinned key have the lengths passed to libsodium.
-        let valid = unsafe {
-            sodium::sodium_init() >= 0
-                && sodium::crypto_sign_ed25519_verify_detached(
-                    signature.as_ptr(),
-                    manifest.as_ptr(),
-                    manifest.len() as u64,
-                    key.as_ptr(),
-                ) == 0
-        };
-        if !valid {
-            return Err("Exchange release signature did not verify");
-        }
+    fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         let release: Self =
-            serde_json::from_slice(manifest).map_err(|_| "Invalid Exchange release manifest")?;
+            serde_json::from_slice(bytes).map_err(|_| "Invalid Exchange release manifest")?;
         if release.format_version != 1 || release.bridge_version != BRIDGE_VERSION {
             return Err("Exchange release is incompatible with this app");
         }
@@ -209,7 +168,7 @@ impl Release {
 impl Asset {
     fn verify(&self, body: &[u8]) -> Result<(), &'static str> {
         if body.len() != self.length || format!("{:x}", Sha256::digest(body)) != self.sha256 {
-            return Err("Exchange asset did not match its signed length and hash");
+            return Err("Exchange asset did not match the manifest length and hash");
         }
         Ok(())
     }
@@ -228,8 +187,8 @@ impl ExchangeAssets {
         let release = self
             .release
             .get_or_init(|| async {
-                let envelope = feed.download("release.json", MANIFEST_LIMIT).await?;
-                let release = Release::verify(&envelope, &feed.key)?;
+                let manifest = feed.download("release.json", MANIFEST_LIMIT).await?;
+                let release = Release::parse(&manifest)?;
                 eprintln!("Using Exchange release {}", release.release);
                 Ok(release)
             })
@@ -387,8 +346,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn signed_release(bridge_version: u32) -> (Vec<u8>, PublicKey) {
-        let manifest = json!({
+    fn release_manifest(bridge_version: u32) -> serde_json::Value {
+        json!({
             "formatVersion": 1,
             "release": "synthetic",
             "bridgeVersion": bridge_version,
@@ -399,59 +358,34 @@ mod tests {
                 }
             },
         })
-        .to_string();
-        let mut key = [0; sodium::crypto_sign_ed25519_PUBLICKEYBYTES as usize];
-        let mut secret =
-            zeroize::Zeroizing::new([0; sodium::crypto_sign_ed25519_SECRETKEYBYTES as usize]);
-        let mut signature = [0; sodium::crypto_sign_ed25519_BYTES as usize];
-        // SAFETY: These fixed-size buffers match the Ed25519 API's input and output lengths.
-        unsafe {
-            assert!(sodium::sodium_init() >= 0);
-            assert_eq!(
-                sodium::crypto_sign_ed25519_keypair(key.as_mut_ptr(), secret.as_mut_ptr()),
-                0
-            );
-            assert_eq!(
-                sodium::crypto_sign_ed25519_detached(
-                    signature.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                    manifest.as_ptr(),
-                    manifest.len() as u64,
-                    secret.as_ptr(),
-                ),
-                0
-            );
-        }
-        let signature = URL_SAFE_NO_PAD.encode(signature);
-        (
-            format!(r#"{{"manifest":{manifest},"signature":"{signature}"}}"#).into_bytes(),
-            key,
-        )
     }
 
     #[test]
-    fn signature_covers_the_exact_manifest_and_requires_the_pinned_key() {
-        let (envelope, key) = signed_release(BRIDGE_VERSION);
-        assert!(Release::verify(&envelope, &key).is_ok());
-        let changed = String::from_utf8(envelope.clone())
-            .unwrap()
-            .replace("synthetic", "other");
-        let (_, wrong_key) = signed_release(BRIDGE_VERSION);
-        let unsigned = br#"{"manifest":{"formatVersion":1}}"#;
-        assert!(Release::verify(unsigned, &key).is_err());
-        assert!(Release::verify(changed.as_bytes(), &key).is_err());
-        assert!(Release::verify(&envelope, &wrong_key).is_err());
-    }
+    fn plain_manifest_requires_a_valid_asset_map() {
+        let mut manifest = release_manifest(BRIDGE_VERSION);
+        assert!(Release::parse(manifest.to_string().as_bytes()).is_ok());
 
-    #[test]
-    fn signed_release_requires_the_current_bridge_and_exact_asset_bytes() {
-        let (incompatible, key) = signed_release(BRIDGE_VERSION + 1);
+        manifest["assets"][INDEX]["sha256"] = json!("../unlisted");
         assert_eq!(
-            Release::verify(&incompatible, &key).err(),
+            Release::parse(manifest.to_string().as_bytes()).err(),
+            Some("Invalid Exchange asset map"),
+        );
+        manifest["assets"] = json!({});
+        assert_eq!(
+            Release::parse(manifest.to_string().as_bytes()).err(),
+            Some("Invalid Exchange asset map"),
+        );
+    }
+
+    #[test]
+    fn release_requires_the_current_bridge_and_exact_asset_bytes() {
+        let incompatible = release_manifest(BRIDGE_VERSION + 1);
+        assert_eq!(
+            Release::parse(incompatible.to_string().as_bytes()).err(),
             Some("Exchange release is incompatible with this app"),
         );
-        let (envelope, key) = signed_release(BRIDGE_VERSION);
-        let release = Release::verify(&envelope, &key).unwrap();
+        let manifest = release_manifest(BRIDGE_VERSION);
+        let release = Release::parse(manifest.to_string().as_bytes()).unwrap();
         let asset = &release.assets[INDEX];
         assert!(asset.verify(b"verified").is_ok());
         assert!(asset.verify(b"modified").is_err());

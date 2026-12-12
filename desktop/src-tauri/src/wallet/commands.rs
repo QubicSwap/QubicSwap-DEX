@@ -109,7 +109,7 @@ fn resolve_seed(
     match (seed, seed_phrase) {
         (Some(seed), None) => protected_seed(seed),
         (None, Some(phrase)) => seed_phrase::first_qubic_seed(&phrase),
-        _ => Err("Provide either a Qubic seed or a 12-word seed phrase".into()),
+        _ => Err("Provide either a Qubic seed or a 12- or 24-word seed phrase".into()),
     }
 }
 
@@ -333,7 +333,12 @@ pub async fn wallet_connect(
     let authenticated = password_work(move || unlock.unlock(&password)).await?;
     let mut w = state.wallet()?;
     w.check_signer_generation(generation)?;
-    let result = w.finish_wallet_unlock(&wallet_id, authenticated, true, signing_timeout);
+    let result = w.finish_wallet_unlock(
+        &wallet_id,
+        authenticated,
+        true,
+        signing_timeout.map(UnlockTimeout::Profile),
+    );
     emit(&app, &w);
     result?;
     Ok(w.status())
@@ -436,14 +441,21 @@ pub async fn wallet_show_wallet_file(
     wallet_only(&window)?;
     let path = {
         let w = state.wallet()?;
-        w.active_profile(&wallet_id)?;
+        let signed_in = w.profile_id.is_some();
+        if signed_in {
+            w.active_profile(&wallet_id)?;
+        }
         let path = storage::managed_wallet_path(&w.directory, w.wallet_info(&wallet_id)?)?;
         if !path
             .try_exists()
             .map_err(|error| format!("Could not locate profile file: {error}"))?
         {
             emit(&app, &w);
-            return Err("Profile file is missing. Choose Restore from backup…".into());
+            return Err(if signed_in {
+                "Profile file is missing. Choose Restore from backup…".into()
+            } else {
+                "Profile file is missing.".into()
+            });
         }
         path
     };
@@ -590,7 +602,7 @@ async fn unlock_wallet(
     transaction: bool,
     signing_timeout: Option<SigningTimeout>,
 ) -> Result<Option<(Status, u64)>, String> {
-    let (wallet_id, generation, active, context, unlock) = {
+    let (wallet_id, generation, active, context, unlock, current_timeout) = {
         let mut w = state.wallet()?;
         let wallet_id = w.selected_wallet(wallet_id)?;
         let name = w.wallet_info(&wallet_id)?.name.clone();
@@ -599,17 +611,23 @@ async fn unlock_wallet(
         let unlock = unlock?;
         let active = w.active_selection();
         w.check_unlock_context(w.signer_generation, &active, request_id)?;
-        (wallet_id, w.signer_generation, active, name, unlock)
+        (
+            wallet_id,
+            w.signer_generation,
+            active,
+            name,
+            unlock,
+            w.signing_timeout,
+        )
     };
-    let password = if transaction {
+    let (password, timeout) = if transaction {
         let check_app = app.clone();
         let check_active = active.clone();
         let check_request = request_id.map(str::to_owned);
-        native_ui::password(
+        let entered = native_ui::transaction_password(
             &window.window(),
-            "Unlock wallet",
             &context,
-            true,
+            current_timeout,
             move || {
                 check_app
                     .state::<WalletState>()
@@ -617,12 +635,16 @@ async fn unlock_wallet(
                     .check_unlock_context(generation, &check_active, check_request.as_deref())
             },
         )
-        .await?
+        .await?;
+        let Some((password, timeout)) = entered else {
+            return Ok(None);
+        };
+        (password, Some(UnlockTimeout::NativeTransaction(timeout)))
     } else {
-        Some(provided.ok_or("Profile password is required")?)
-    };
-    let Some(password) = password else {
-        return Ok(None);
+        (
+            provided.ok_or("Profile password is required")?,
+            signing_timeout.map(UnlockTimeout::Profile),
+        )
     };
     state
         .wallet()?
@@ -630,7 +652,7 @@ async fn unlock_wallet(
     let authenticated = password_work(move || unlock.unlock(&password)).await?;
     let mut w = state.wallet()?;
     w.check_unlock_context(generation, &active, request_id)?;
-    let result = w.finish_wallet_unlock(&wallet_id, authenticated, false, signing_timeout);
+    let result = w.finish_wallet_unlock(&wallet_id, authenticated, false, timeout);
     emit(app, &w);
     result?;
     Ok(Some((w.status(), w.signer_generation)))
@@ -669,6 +691,21 @@ pub async fn wallet_change_password(
     let result = w.finish_password_change(generation, &active, &wallet_id, encrypted);
     emit(&app, &w);
     result?;
+    Ok(w.status())
+}
+
+#[tauri::command]
+pub fn wallet_rename_profile(
+    window: Webview,
+    app: AppHandle,
+    state: State<WalletState>,
+    wallet_id: String,
+    name: String,
+) -> Result<Status, String> {
+    wallet_only(&window)?;
+    let mut w = state.wallet()?;
+    w.rename_profile(&wallet_id, &name)?;
+    emit(&app, &w);
     Ok(w.status())
 }
 
@@ -789,20 +826,18 @@ pub async fn wallet_remove_account(
             w.saved_wallet_file(&wallet_id)?,
         )
     };
-    let (encrypted, removed, remaining) = password_work(move || {
+    let (encrypted, removed) = password_work(move || {
         let mut authenticated = saved.unlock(&password)?;
         drop(password);
-        let (encrypted, removed) = authenticated.prepare_account_removal(&identity)?;
-        Ok((encrypted, removed, authenticated.accounts().len() - 1))
+        authenticated.prepare_account_removal(&identity)
     })
     .await?;
-    state
-        .wallet()?
-        .check_wallet_edit(generation, &active, &wallet_id)?;
-    let (wallet_name, file_name) = {
+    let (wallet_name, file_name, file_path) = {
         let w = state.wallet()?;
+        w.check_wallet_edit(generation, &active, &wallet_id)?;
         let wallet = w.wallet_info(&wallet_id)?;
-        (wallet.name.clone(), wallet.file_name.clone())
+        let path = storage::managed_wallet_path(&w.directory, wallet)?;
+        (wallet.name.clone(), wallet.file_name.clone(), path)
     };
     let check_app = app.clone();
     let expected_active = active.clone();
@@ -812,8 +847,8 @@ pub async fn wallet_remove_account(
             &window.window(),
             &wallet_name,
             &file_name,
+            &file_path,
             &removed,
-            remaining,
             move || {
                 check_app
                     .state::<WalletState>()

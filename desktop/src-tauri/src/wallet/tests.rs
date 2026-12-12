@@ -622,6 +622,79 @@ fn local_wallet() -> Wallet {
 }
 
 #[test]
+fn profile_rename_persists_only_the_active_profile_display_name() {
+    let mut wallet = local_wallet();
+    let target = wallet
+        .wallet_info(wallet.session().unwrap())
+        .unwrap()
+        .clone();
+    let sibling = wallet
+        .unlock_saved_wallet(&target.id, "synthetic-wallet-password")
+        .unwrap();
+    wallet.save_other_profile("Another profile", sibling, "synthetic-wallet-password");
+    let other = wallet.data.as_ref().unwrap().wallets[1].clone();
+    let original = wallet.read_wallet_file(&target.id).unwrap();
+    let selection = wallet.active_selection();
+    let generation = wallet.signer_generation;
+    let last_used = wallet.unlocked[&target.id].last_used;
+
+    assert!(wallet.rename_profile(&other.id, "Foreign name").is_err());
+    assert!(wallet.rename_profile(&target.id, "  ").is_err());
+    wallet.rename_profile(&target.id, "  Renamed  ").unwrap();
+
+    assert_eq!(wallet.status().wallets[0].info.name, "Renamed");
+    assert_eq!(wallet.active_selection(), selection);
+    assert_eq!(wallet.signer_generation, generation);
+    assert_eq!(wallet.unlocked[&target.id].last_used, last_used);
+    assert_eq!(wallet.read_wallet_file(&target.id).unwrap(), original);
+
+    let mut reread = Wallet::load(wallet.directory.clone()).unwrap();
+    assert!(reread.rename_profile(&target.id, "Signed out").is_err());
+    let saved = reread.wallet_info(&target.id).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.file_name, target.file_name);
+    assert_eq!(saved.file_hash, target.file_hash);
+    assert_eq!(reread.wallet_info(&other.id).unwrap().name, other.name);
+    fs::remove_dir_all(wallet.directory).unwrap();
+}
+
+#[test]
+fn profile_rename_retries_a_failed_settings_write_without_a_signer_or_wallet_file() {
+    let mut wallet = local_wallet();
+    let (wallet_id, identity) = wallet.active_selection();
+    let (wallet_id, identity) = (wallet_id.unwrap(), identity.unwrap());
+    let (encrypted, account) = account_removal(&wallet, &wallet_id, &identity);
+    wallet
+        .finish_account_removal(
+            wallet.signer_generation,
+            &wallet.active_selection(),
+            &wallet_id,
+            &account,
+            encrypted,
+        )
+        .unwrap();
+    let target = wallet.wallet_info(&wallet_id).unwrap();
+    let path = storage::managed_wallet_path(&wallet.directory, target).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(wallet.active_selection(), (None, None));
+    assert!(wallet.unlocked.is_empty());
+
+    let temp_settings = wallet.directory.join("settings.tmp");
+    fs::create_dir(&temp_settings).unwrap();
+    wallet
+        .rename_profile(&wallet_id, " Synthetic data ")
+        .unwrap();
+    assert!(wallet.rename_profile(&wallet_id, "Renamed").is_err());
+    assert_eq!(wallet.status().wallets[0].info.name, "Synthetic data");
+    fs::remove_dir(temp_settings).unwrap();
+
+    wallet.rename_profile(&wallet_id, "Renamed").unwrap();
+    assert_eq!(wallet.status().wallets[0].info.name, "Renamed");
+    assert!(!path.exists());
+    fs::remove_dir_all(wallet.directory).unwrap();
+}
+
+#[test]
 fn external_imports_become_managed_v3_wallets() {
     let directory = std::env::temp_dir().join(format!("qubicswap-import-test-{}", id()));
     let mut wallet = Wallet::load(directory.clone()).unwrap();
@@ -2020,8 +2093,13 @@ fn signing_timeouts_expire_at_the_selected_boundary() {
             .unwrap()
             .unlock("synthetic-wallet-password")
             .unwrap();
-        w.finish_wallet_unlock(&wallet_id, authenticated, false, Some(timeout))
-            .unwrap();
+        w.finish_wallet_unlock(
+            &wallet_id,
+            authenticated,
+            false,
+            Some(UnlockTimeout::Profile(timeout)),
+        )
+        .unwrap();
         let status = serde_json::to_value(w.status()).unwrap();
         assert_eq!(status["signingTimeout"], option);
         assert!(w.status().signer_unlocked);
@@ -2051,8 +2129,13 @@ fn each_transaction_signer_is_consumed_only_after_successful_signing() {
         .unwrap()
         .unlock(password)
         .unwrap();
-    w.finish_wallet_unlock(&wallet_id, authenticated, true, Some(policy))
-        .unwrap();
+    w.finish_wallet_unlock(
+        &wallet_id,
+        authenticated,
+        true,
+        Some(UnlockTimeout::Profile(policy)),
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(w.status()).unwrap()["signingTimeout"],
         "eachTransaction"
@@ -2124,8 +2207,13 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
         .unlock("synthetic-wallet-password")
         .unwrap();
     let no_lock = SigningTimeout::NoInactivityLock;
-    w.finish_wallet_unlock(&wallet_id, authenticated, true, Some(no_lock))
-        .unwrap();
+    w.finish_wallet_unlock(
+        &wallet_id,
+        authenticated,
+        true,
+        Some(UnlockTimeout::Profile(no_lock)),
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(w.status()).unwrap()["signingTimeout"],
         "noInactivityLock"
@@ -2151,7 +2239,7 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
 
     let unlock = w.begin_wallet_unlock(&wallet_id).unwrap();
     let generation = w.signer_generation;
-    w.lock_all("OS locked");
+    w.apply_os_lock(LockEvent::FullLock);
     assert!(unlock.unlock("synthetic-wallet-password").is_ok());
     assert!(w.check_unlock_context(generation, &active, None).is_err());
     assert!(w.status().connected);
@@ -2171,8 +2259,75 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     fs::remove_dir_all(w.directory).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn pending_transaction_unlock_cannot_change_the_signing_timeout() {
+fn mac_screen_lock_keeps_only_until_sign_out_signing_and_cancels_approval() {
+    let mut w = local_wallet();
+    let wallet_id = w.profile_id.clone().unwrap();
+    let no_lock = SigningTimeout::NoInactivityLock;
+    for timeout in [
+        SigningTimeout::TwoMinutes,
+        SigningTimeout::EachTransaction,
+        no_lock,
+    ] {
+        let authenticated = w
+            .begin_wallet_unlock(&wallet_id)
+            .unwrap()
+            .unlock("synthetic-wallet-password")
+            .unwrap();
+        w.finish_wallet_unlock(
+            &wallet_id,
+            authenticated,
+            false,
+            Some(UnlockTimeout::Profile(timeout)),
+        )
+        .unwrap();
+        let generation = w.signer_generation;
+        let active = w.active_selection();
+        let last_used = w.unlocked[&wallet_id].last_used;
+        pending_draft(&mut w, "approved");
+        let (response, receiver) = oneshot::channel();
+        let pending = w.pending.as_mut().unwrap();
+        pending.phase = PendingPhase::Approved(generation);
+        pending.response = response;
+        assert!(w.approval("approved", generation).is_ok());
+
+        w.apply_os_lock(LockEvent::MacScreenLocked);
+
+        assert_eq!(
+            receiver.blocking_recv().unwrap(),
+            Err("Screen locked".into())
+        );
+        assert!(w.check_unlock_context(generation, &active, None).is_err());
+        assert_eq!(
+            w.sign_approved("approved", generation, 100).unwrap_err(),
+            "Signing request was cancelled"
+        );
+        assert!(w.status().connected);
+        assert_eq!(w.status().signing_timeout, timeout);
+        assert_eq!(w.signer_is_live(), timeout == no_lock);
+        if timeout == no_lock {
+            assert_eq!(w.unlocked[&wallet_id].last_used, last_used);
+        } else {
+            assert!(w.unlocked.is_empty());
+        }
+    }
+
+    pending_draft(&mut w, "new-draft");
+    assert_eq!(
+        w.sign_approved("new-draft", w.signer_generation, 100)
+            .unwrap_err(),
+        "Confirm the transaction before signing"
+    );
+    w.apply_os_lock(LockEvent::FullLock);
+    assert!(w.unlocked.is_empty());
+    assert!(w.status().connected);
+    assert_eq!(w.status().signing_timeout, no_lock);
+    fs::remove_dir_all(w.directory).unwrap();
+}
+
+#[test]
+fn pending_transaction_unlock_requires_native_choice_to_change_the_signing_timeout() {
     let mut w = local_wallet();
     let wallet_id = w.profile_id.clone().unwrap();
     w.lock_wallet(None).unwrap();
@@ -2189,7 +2344,7 @@ fn pending_transaction_unlock_cannot_change_the_signing_timeout() {
             &wallet_id,
             authenticated,
             false,
-            Some(SigningTimeout::TwentyFourHours)
+            Some(UnlockTimeout::Profile(SigningTimeout::FiveMinutes))
         )
         .unwrap_err()
         .contains("Change the signing timeout in Settings"));
@@ -2201,14 +2356,33 @@ fn pending_transaction_unlock_cannot_change_the_signing_timeout() {
         .unwrap()
         .unlock("synthetic-wallet-password")
         .unwrap();
-    w.finish_wallet_unlock(&wallet_id, authenticated, false, None)
+    w.check_unlock_context(generation, &active, Some("transaction-unlock"))
         .unwrap();
+    w.finish_wallet_unlock(
+        &wallet_id,
+        authenticated,
+        false,
+        Some(UnlockTimeout::NativeTransaction(
+            SigningTimeout::FiveMinutes,
+        )),
+    )
+    .unwrap();
+    assert_eq!(w.signer_generation, generation + 1);
     assert_eq!(
         w.finish_request_unlock("transaction-unlock", generation, &active)
             .unwrap(),
         PendingPhase::Review
     );
-    assert_eq!(w.status().signing_timeout, SigningTimeout::TwoMinutes);
+    assert_eq!(w.signer_generation, generation + 1);
+    assert_eq!(
+        w.sign_approved("transaction-unlock", generation + 1, 99)
+            .unwrap_err(),
+        "Confirm the transaction before signing"
+    );
+    assert_eq!(w.status().signing_timeout, SigningTimeout::FiveMinutes);
+    let signer = &w.unlocked[&wallet_id];
+    assert!(signer.is_live(signer.last_used + Duration::from_secs(299)));
+    assert!(!signer.is_live(signer.last_used + Duration::from_secs(300)));
     fs::remove_dir_all(w.directory).unwrap();
 }
 #[test]

@@ -3,19 +3,35 @@
 
 use std::sync::{mpsc, Arc};
 
-type Events = mpsc::SyncSender<()>;
+pub enum LockEvent {
+    FullLock,
+    #[cfg(target_os = "macos")]
+    MacScreenLocked,
+}
+
+#[cfg(target_os = "macos")]
+type Events = mpsc::Sender<LockEvent>;
+#[cfg(not(target_os = "macos"))]
+type Events = mpsc::SyncSender<LockEvent>;
 type Failure = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Install once during app setup. `on_lock` clears unlocked signers and pending approvals.
-/// `on_failure` must clear those secrets and exit the app when an installed listener dies.
+/// Install once during app setup. `on_lock` applies the wallet policy for each delivered event.
+/// `on_failure` must clear all signers and pending approvals and exit if a listener dies.
 /// Suspend notifications are best effort: they do not guarantee erasure before OS hibernation.
-pub fn install(on_lock: Arc<dyn Fn() + Send + Sync>, on_failure: Failure) -> Result<(), String> {
+pub fn install(
+    on_lock: Arc<dyn Fn(LockEvent) + Send + Sync>,
+    on_failure: Failure,
+) -> Result<(), String> {
+    // A queued Mac screen lock must not cause a sleep notification to be dropped.
+    #[cfg(target_os = "macos")]
+    let (events, receiver) = mpsc::channel();
+    #[cfg(not(target_os = "macos"))]
     let (events, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("wallet-lifecycle-lock".into())
         .spawn(move || {
-            while receiver.recv().is_ok() {
-                on_lock();
+            while let Ok(event) = receiver.recv() {
+                on_lock(event);
             }
         })
         .map_err(|error| format!("Could not start wallet lifecycle handler: {error}"))?;
@@ -24,7 +40,7 @@ pub fn install(on_lock: Arc<dyn Fn() + Send + Sync>, on_failure: Failure) -> Res
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Events, Failure};
+    use super::{Events, Failure, LockEvent};
     use block2::RcBlock;
     use objc2_app_kit::{NSWorkspace, NSWorkspaceWillSleepNotification};
     use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSString};
@@ -33,7 +49,7 @@ mod platform {
     pub fn install(events: Events, _on_failure: Failure) -> Result<(), String> {
         let sleep_events = events.clone();
         let sleep = RcBlock::new(move |_: NonNull<NSNotification>| {
-            let _ = sleep_events.try_send(());
+            let _ = sleep_events.send(LockEvent::FullLock);
         });
         let workspace = NSWorkspace::sharedWorkspace();
         // The observers deliberately live until process exit, like the app's wallet state.
@@ -50,7 +66,7 @@ mod platform {
         std::mem::forget(sleep_observer);
 
         let screen_lock = RcBlock::new(move |_: NonNull<NSNotification>| {
-            let _ = events.try_send(());
+            let _ = events.send(LockEvent::MacScreenLocked);
         });
         // macOS emits this distributed notification for the actual login screen lock.
         // The notification name is not a documented Apple API; verify it on supported macOS releases.
@@ -70,7 +86,7 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{Events, Failure};
+    use super::{Events, Failure, LockEvent};
     use std::{
         ptr::null_mut,
         sync::{mpsc, OnceLock},
@@ -99,7 +115,7 @@ mod platform {
             || (message == WM_WTSSESSION_CHANGE && wparam == WTS_SESSION_LOCK as usize)
         {
             if let Some(events) = EVENTS.get() {
-                let _ = events.try_send(());
+                let _ = events.try_send(LockEvent::FullLock);
             }
             return 0;
         }
@@ -182,7 +198,7 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{Events, Failure};
+    use super::{Events, Failure, LockEvent};
     use std::collections::HashMap;
     use zbus::{
         blocking::{Connection, MessageIterator, Proxy},
@@ -248,7 +264,7 @@ mod platform {
                         }
                     };
                     if locked {
-                        let _ = events.try_send(());
+                        let _ = events.try_send(LockEvent::FullLock);
                     }
                     if recheck_session {
                         match resolve_session(&connection) {
