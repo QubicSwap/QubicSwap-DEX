@@ -144,6 +144,10 @@ static __weak id QSActiveNativeDialog;
             BOOL backwards = (event.modifierFlags & NSEventModifierFlagShift) != 0;
             NSUInteger next = current == NSNotFound ? (backwards ? views.count - 1 : 0) :
                 (current + (backwards ? views.count - 1 : 1)) % views.count;
+            // Skip a disabled control, such as approval while a QX order's status is unconfirmed.
+            for (NSUInteger step = 0; step < views.count && [views[next] isKindOfClass:NSControl.class]
+                 && !((NSControl *)views[next]).enabled; step++)
+                next = (next + (backwards ? views.count - 1 : 1)) % views.count;
             NSView *view = views[next];
             [view scrollRectToVisible:view.bounds];
             [overlay.parent makeFirstResponder:view];
@@ -1267,19 +1271,6 @@ static NSView *QSReviewDivider(NSView *parent) {
             }];
             self.issuer.accessibilityLabel = issuer[@"hint"];
             [self.summary addSubview:self.issuer];
-            if ([issuer[@"delisted"] boolValue]) {
-                self.delisted = QSText(@"DELISTED", NSZeroRect, 10, QSColor(0xff7b8a));
-                self.delisted.font = [NSFont systemFontOfSize:10 weight:NSFontWeightBold];
-                self.delisted.alignment = NSTextAlignmentCenter;
-                QSDialogView *pill = [[QSDialogView alloc] initWithFrame:NSZeroRect];
-                pill.wantsLayer = YES;
-                pill.layer.cornerRadius = 9;
-                pill.layer.backgroundColor = QSColor(0x3a262d).CGColor;
-                pill.layer.borderColor = QSColor(0x652833).CGColor;
-                pill.layer.borderWidth = 1;
-                [pill addSubview:self.delisted];
-                [self.summary addSubview:pill];
-            }
         }
         NSMutableArray *summaryLabels = [NSMutableArray array], *summaryValues = [NSMutableArray array];
         for (NSUInteger index = 0; index < rowNames.count; index++) {
@@ -1305,6 +1296,11 @@ static NSView *QSReviewDivider(NSView *parent) {
         self.cancel = QSTextButton(@"Cancel", owner, @selector(cancel:), 15.2);
         self.confirm = QSPrimaryButton(@"Confirm", owner, @selector(accept:));
         self.confirm.layer.backgroundColor = QSColor(0xff6b6b).CGColor;
+    }
+    // Rust enables QX order approval once the indexer confirms the asset's status.
+    if (self.issuer) {
+        self.confirm.enabled = NO;
+        self.confirm.alphaValue = 0.6;
     }
     self.cancel.keyEquivalent = @"\e";
     owner.error = QSText(@"", NSZeroRect, 12, QSColor(0xffb5b5));
@@ -1390,6 +1386,32 @@ static NSView *QSReviewDivider(NSView *parent) {
 }
 - (void)openIssuer:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:self.issuerURL];
+}
+// 1 listed, 2 delisted, 3 unknown.
++ (void)updateActiveListing:(NSArray<NSNumber *> *)update {
+    QSSecurityDialog *dialog = QSActiveNativeDialog;
+    if (![dialog isKindOfClass:QSSecurityDialog.class] || ![dialog.promptId isEqual:update[0]]
+        || ![dialog.overlay isKindOfClass:self]) return;
+    [(QSReviewOverlay *)dialog.overlay showListing:update[1].intValue];
+}
+- (void)showListing:(int)listing {
+    if (listing == 2 || listing == 3) {
+        self.delisted = QSText(listing == 3 ? @"STATUS UNKNOWN" : @"DELISTED", NSZeroRect, 10, QSColor(0xff7b8a));
+        self.delisted.font = [NSFont systemFontOfSize:10 weight:NSFontWeightBold];
+        self.delisted.alignment = NSTextAlignmentCenter;
+        QSDialogView *pill = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+        pill.wantsLayer = YES;
+        pill.layer.cornerRadius = 9;
+        pill.layer.backgroundColor = QSColor(0x3a262d).CGColor;
+        pill.layer.borderColor = QSColor(0x652833).CGColor;
+        pill.layer.borderWidth = 1;
+        [pill addSubview:self.delisted];
+        [self.summary addSubview:pill];
+        [self resizeSubviewsWithOldSize:self.bounds.size];
+    }
+    if (listing == 3) return;
+    self.confirm.enabled = YES;
+    self.confirm.alphaValue = 1;
 }
 - (BOOL)handleDialogEvent:(NSEvent *)event {
     if (self.issuer && event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)
@@ -1567,6 +1589,11 @@ static NSView *QSReviewDivider(NSView *parent) {
 }
 @end
 
+
+void qs_update_transaction_listing(uintptr_t promptId, int listing) {
+    [QSReviewOverlay performSelectorOnMainThread:@selector(updateActiveListing:) withObject:@[@(promptId), @(listing)]
+        waitUntilDone:NO modes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode, NSEventTrackingRunLoopMode]];
+}
 
 // Blocking main-thread entry point. JSON carries public context only.
 int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char *publicJSON,

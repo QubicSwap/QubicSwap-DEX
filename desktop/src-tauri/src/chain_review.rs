@@ -1,9 +1,10 @@
-//! Native chain freshness and IPO auction review.
+//! Native chain freshness, IPO auction review and QX asset delisting status.
 
 use crate::{
     input,
     transaction::{Kind, Summary},
 };
+use serde_json::{json, Value};
 
 // Native chain queries share one timeout policy; request-specific checks stay with their owner.
 pub(crate) fn client() -> Result<reqwest::Client, String> {
@@ -71,4 +72,59 @@ pub(crate) async fn check_ipo(summary: &Summary, epoch: u32) -> Result<(), Strin
         return Err("Contract is not a current verified IPO auction".into());
     }
     Ok(())
+}
+
+/// The indexer's delisted flag for a decoded QX asset. `None` when it cannot be confirmed.
+pub(crate) async fn delisted(symbol: &str, issuer: &str) -> Option<bool> {
+    let response = client()
+        .ok()?
+        .post("https://qubicswap.com/api/v1/assets/resolve")
+        // Approval waits on this answer, so it must not take the shared 15 s limit.
+        .timeout(std::time::Duration::from_secs(5))
+        .json(&json!({"assets": [{"symbol": symbol, "issuer": issuer}]}))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    delisted_flag(&input::response_json(response).await.ok()?, symbol, issuer)
+}
+
+/// Only the resolved asset that was asked for is confirmed; `missing` also covers ambiguous identities.
+fn delisted_flag(response: &Value, symbol: &str, issuer: &str) -> Option<bool> {
+    let asset = &response["items"][0]["asset"];
+    if response["items"][0]["status"] != "resolved"
+        || asset["symbol"] != symbol
+        || asset["issuer"] != issuer
+    {
+        return None;
+    }
+    let flags: Option<Vec<&str>> = asset["flags"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect();
+    Some(flags?.contains(&"delisted"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delisted_flag_reads_the_indexer_resolve_response() {
+        let issuer = "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI";
+        let item = |status: &str, symbol: &str, flags: Value| json!({"items": [{"status": status, "asset": {"symbol": symbol, "issuer": issuer, "flags": flags}}]});
+        let flag = |response: Value| delisted_flag(&response, "CODED", issuer);
+        assert_eq!(
+            flag(item("resolved", "CODED", json!(["delisted"]))),
+            Some(true)
+        );
+        assert_eq!(flag(item("resolved", "CODED", json!([]))), Some(false));
+        assert_eq!(flag(item("missing", "CODED", json!([]))), None);
+        assert_eq!(flag(item("resolved", "GARTH", json!([]))), None);
+        assert_eq!(flag(item("resolved", "CODED", json!([null]))), None);
+        assert_eq!(flag(item("resolved", "CODED", Value::Null)), None);
+        assert_eq!(flag(json!({"items": []})), None);
+    }
 }

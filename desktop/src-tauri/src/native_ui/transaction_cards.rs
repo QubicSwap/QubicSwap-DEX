@@ -13,7 +13,7 @@ use tauri::{Manager, Window};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-pub(super) use platform::cancel;
+pub(super) use platform::{cancel, update};
 
 pub(super) enum Card {
     Password { profile: String, choice: usize },
@@ -21,6 +21,23 @@ pub(super) enum Card {
 }
 
 impl Card {
+    /// QX order approval waits for the indexer to confirm the asset's status.
+    fn ready(&self) -> bool {
+        use super::Listing::*;
+        match self {
+            Card::Review(review) => {
+                review.issuer.is_none() || matches!(review.listing.get(), Some(Listed | Delisted))
+            }
+            Card::Password { .. } => true,
+        }
+    }
+
+    fn set_listing(&self, listing: super::Listing) {
+        if let Card::Review(review) = self {
+            review.listing.set(Some(listing));
+        }
+    }
+
     fn open_issuer(&self) {
         let Card::Review(review) = self else { return };
         let Some(issuer) = &review.issuer else { return };

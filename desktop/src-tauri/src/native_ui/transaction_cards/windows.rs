@@ -100,6 +100,17 @@ pub fn cancel(id: usize) {
     }
 }
 
+pub fn update(id: usize, listing: crate::native_ui::Listing) {
+    if let Some(dialog) = current().filter(|dialog| dialog.id == id) {
+        dialog.card.set_listing(listing);
+        unsafe {
+            if let Err(error) = dialog.layout() {
+                dialog.finish(Err(error));
+            }
+        }
+    }
+}
+
 impl Dialog {
     unsafe fn new(
         id: usize,
@@ -303,6 +314,9 @@ impl Dialog {
         for (index, item) in layout.items.iter().enumerate() {
             if controls.len() == index {
                 controls.push(self.create_control(item, index)?);
+            }
+            if item.control == Some(Control::Confirm) {
+                EnableWindow(controls[index], self.card.ready().into());
             }
             let label = match item.control {
                 Some(Control::Password) => continue,
@@ -911,7 +925,11 @@ impl Dialog {
                 dc,
                 caption,
                 caption_font,
-                0xf3eeee,
+                if self.card.ready() {
+                    CAPTION
+                } else {
+                    disabled(CAPTION)
+                },
                 Align::Center,
                 text_area,
             );

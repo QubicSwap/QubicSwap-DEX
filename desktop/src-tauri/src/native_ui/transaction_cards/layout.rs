@@ -1,7 +1,7 @@
 //! Geometry and colors follow the AppKit cards in logical pixels.
 
 use super::Card;
-use crate::native_ui::presentation::Side;
+use crate::native_ui::{presentation::Side, Listing};
 
 pub const TIMEOUTS: [&str; 6] = [
     "Each transaction",
@@ -24,6 +24,14 @@ pub const SELL: u32 = 0xff6b6b;
 pub const PASSWORD_BG: u32 = 0x101820;
 pub const REVIEW_BG: u32 = 0x1f2429;
 pub const PICKER_BG: u32 = 0x131b22;
+pub const CAPTION: u32 = 0xf3eeee;
+
+/// The Exchange's 60% disabled opacity over the review card.
+pub fn disabled(rgb: u32) -> u32 {
+    let mix =
+        |shift: u32| ((rgb >> shift & 0xff) * 3 + (REVIEW_BG >> shift & 0xff) * 2) / 5 << shift;
+    mix(16) | mix(8) | mix(0)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -124,6 +132,9 @@ pub fn shift_focus(
         Card::Review(review) if review.issuer.is_some() => vec![Close, Issuer, Cancel, Confirm],
         Card::Review(_) => vec![Close, Cancel, Confirm],
     };
+    if !card.ready() {
+        controls.retain(|control| *control != Confirm);
+    }
     if picker {
         controls.extend((0..TIMEOUTS.len()).map(Timeout));
     }
@@ -224,6 +235,8 @@ pub fn arrange(
     };
     let mut picker = None;
     let mut picker_anchor = 0;
+    // Added after every other item so native controls keep their slots when Rust's answer arrives.
+    let mut listing_pill = None;
     let compact = width < 640;
     let (card_width, card_height) = match card {
         Card::Password { profile, .. } => {
@@ -475,20 +488,14 @@ pub fn arrange(
                     link.color = 0x66f6ff;
                     link.fill = Some(0x393e45);
                     link.radius = 4;
-                    if issuer.delisted {
-                        let width = (measure("DELISTED", Font::new(10, true), 0).0 + 14).min(inner);
-                        out.text(
-                            "DELISTED",
-                            10,
-                            true,
-                            0xff7b8a,
-                            Align::Center,
-                            Rect::new(inset, y + 4, width, 18),
-                        );
-                        let pill = out.items.last_mut().unwrap();
-                        pill.fill = Some(0x3a262d);
-                        pill.border = Some(0x652833);
-                        pill.radius = 9;
+                    let pill = match review.listing.get() {
+                        Some(Listing::Delisted) => Some("DELISTED"),
+                        Some(Listing::Unknown) => Some("STATUS UNKNOWN"),
+                        Some(Listing::Listed) | None => None,
+                    };
+                    if let Some(text) = pill {
+                        let width = (measure(text, Font::new(10, true), 0).0 + 14).min(inner);
+                        listing_pill = Some((text, Rect::new(inset, y + 4, width, 18)));
                         y += 4 + 18;
                     }
                 }
@@ -604,17 +611,29 @@ pub fn arrange(
             let cancel = out.button(Cancel, review.cancel, cancel_box);
             cancel.border = Some(0x4c5155);
             cancel.radius = cancel_box.h / 2;
+            let ready = card.ready();
             let confirm = out.button(Confirm, &review.confirm, confirm_box);
-            confirm.fill = Some(if review.side == Some(Side::Buy) {
+            let fill = if review.side == Some(Side::Buy) {
                 BUY
             } else {
                 SELL
-            });
+            };
+            confirm.fill = Some(if ready { fill } else { disabled(fill) });
+            if !ready {
+                confirm.color = disabled(WHITE);
+            }
             confirm.radius = confirm_box.h / 2;
             confirm.caption = caption;
             (w, confirm_box.bottom() + 24)
         }
     };
+    if let Some((text, rect)) = listing_pill {
+        out.text(text, 10, true, 0xff7b8a, Align::Center, rect);
+        let pill = out.items.last_mut().unwrap();
+        pill.fill = Some(0x3a262d);
+        pill.border = Some(0x652833);
+        pill.radius = 9;
+    }
     let available = (height - 48).max(1);
     let content_height = picker.map_or(card_height, |panel| panel.bottom().max(card_height));
     // Use the space above the card before scrolling its heading out of view.

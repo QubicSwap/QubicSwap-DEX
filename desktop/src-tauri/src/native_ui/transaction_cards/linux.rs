@@ -85,6 +85,16 @@ pub fn cancel(id: usize) {
     }
 }
 
+pub fn update(id: usize, listing: crate::native_ui::Listing) {
+    let dialog = ACTIVE.with(|active| active.borrow().clone());
+    if let Some(dialog) = dialog.filter(|dialog| dialog.id == id) {
+        dialog.card.set_listing(listing);
+        if let Err(error) = dialog.layout() {
+            dialog.finish(Err(error));
+        }
+    }
+}
+
 impl Dialog {
     fn new(
         id: usize,
@@ -399,6 +409,9 @@ impl Dialog {
                 controls.push(self.create_control(item));
             }
             let slot = &controls[index];
+            if item.control == Some(Control::Confirm) {
+                slot.widget.set_sensitive(self.card.ready());
+            }
             slot.bounds.set(item.rect);
             self.canvas.move_(&slot.widget, item.rect.x, item.rect.y);
             slot.widget.set_size_request(item.rect.w, item.rect.h);
@@ -422,6 +435,11 @@ impl Dialog {
                 .border
                 .map_or_else(|| "none".into(), |rgb| format!("1px solid #{rgb:06x}"));
             let radius = item.radius;
+            let caption = if self.card.ready() {
+                CAPTION
+            } else {
+                disabled(CAPTION)
+            };
             let padding = if item.control == Some(Control::Password) {
                 "0 14px"
             } else if matches!(item.icon, Some(Icon::Arrow)) {
@@ -436,7 +454,7 @@ impl Dialog {
                 text-shadow: none; background-image: none; outline-offset: -3px; }}
                 button, entry, .native-term {{ background-color: {fill}; border: {border}; border-radius: {radius}px; padding: {padding}; }}
                 button:focus, entry:focus {{ outline: none; box-shadow: inset 0 0 0 1px #36bed5; }}
-                .native-caption {{ font-size: 11px; font-weight: 400; color: #f3eeee; }}");
+                .native-caption {{ font-size: 11px; font-weight: 400; color: #{caption:06x}; }}");
             load_style(&slot.css, &rule)?;
             slot.widget.show_all();
         }

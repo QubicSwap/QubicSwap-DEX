@@ -22,6 +22,8 @@ pub(super) struct Review {
     pub headline: String,
     pub side: Option<Side>,
     pub issuer: Option<super::OrderIssuer>,
+    /// `None` until Rust has the indexer answer for a QX order.
+    pub listing: std::cell::Cell<Option<super::Listing>>,
     pub rows: Vec<(String, String)>,
     pub divider: Option<usize>,
     pub footer_divider: bool,
@@ -398,6 +400,7 @@ impl Review {
             headline,
             side,
             issuer: super::order_issuer(summary)?,
+            listing: Default::default(),
             rows,
             divider,
             footer_divider,
@@ -454,42 +457,25 @@ mod tests {
         let mut bytes = STANDARD
             .decode(bid["transaction"].as_str().unwrap())
             .unwrap();
-        for (symbol, address, label, delisted) in [
+        for (symbol, address, label) in [
             (
                 "CODED",
                 "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI",
                 "CODED...GQAAI",
-                true,
-            ),
-            (
-                "CODED",
-                "CODEDCGWIUUJJBHTXYQWAOKVKJMDBXHOKMNDVAHDUEDNSQKVYYJGLSDAYKHG",
-                "CODED...AYKHG",
-                false,
-            ),
-            (
-                "GARTH",
-                "GARTHFANXMPXMDPEZFQPWFPYMHOAWTKILINCTRMVLFFVATKVJRKEDYXGHJBF",
-                "GARTH...GHJBF",
-                true,
             ),
             (
                 "GARTH",
                 "PHOENIXCLQOBHDZCHJOCKCPZVTKALQBMXYOEDBUHSDCJRMTUCUBPLSUFNBIE",
                 "PHOEN...FNBIE",
-                false,
-            ),
-            (
-                "OTHER",
-                "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI",
-                "CODED...GQAAI",
-                false,
             ),
         ] {
             bytes[80..112].copy_from_slice(&crate::keys::decode_identity(address).unwrap());
             bytes[112..117].copy_from_slice(symbol.as_bytes());
             let summary = crate::transaction::decode(&bytes, "order".into()).unwrap();
-            let issuer = Review::from_summary(&summary).unwrap().issuer.unwrap();
+            let review = Review::from_summary(&summary).unwrap();
+            // Approval stays disabled until Rust has the indexer answer.
+            assert_eq!(review.listing.get(), None);
+            let issuer = review.issuer.unwrap();
             assert_eq!(issuer.label, label);
             assert_eq!(
                 issuer.hint,
@@ -499,7 +485,6 @@ mod tests {
                 issuer.url,
                 format!("https://explorer.qubic.org/network/address/{address}")
             );
-            assert_eq!(issuer.delisted, delisted);
         }
     }
 

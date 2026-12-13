@@ -150,6 +150,7 @@ mod macos {
         pub fn qs_cancel_seed_dialog();
         pub fn qs_cancel_security_dialog();
         pub fn qs_cancel_transaction_dialog(prompt: usize);
+        pub fn qs_update_transaction_listing(prompt: usize, listing: c_int);
     }
 
     extern "C" fn receive_password(
@@ -482,7 +483,24 @@ struct OrderIssuer {
     label: String,
     hint: String,
     url: String,
-    delisted: bool,
+}
+
+/// The indexer's answer for a QX order card. The values cross to AppKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listing {
+    Listed = 1,
+    Delisted = 2,
+    Unknown = 3,
+}
+
+impl From<Option<bool>> for Listing {
+    fn from(delisted: Option<bool>) -> Self {
+        match delisted {
+            Some(false) => Self::Listed,
+            Some(true) => Self::Delisted,
+            None => Self::Unknown,
+        }
+    }
 }
 
 fn order_issuer(summary: &transaction::Summary) -> Result<Option<OrderIssuer>, String> {
@@ -496,22 +514,10 @@ fn order_issuer(summary: &transaction::Summary) -> Result<Option<OrderIssuer>, S
 
     // The decoder derives the 60-letter identity from the order's public key.
     let issuer = review_field(summary, "Asset issuer")?;
-    // Match the indexer's delisted assets without trusting Exchange metadata.
-    let delisted = matches!(
-        (review_field(summary, "Asset")?, issuer),
-        (
-            "CODED",
-            "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI"
-        ) | (
-            "GARTH",
-            "GARTHFANXMPXMDPEZFQPWFPYMHOAWTKILINCTRMVLFFVATKVJRKEDYXGHJBF"
-        )
-    );
     Ok(Some(OrderIssuer {
         label: format!("{}...{}", &issuer[..5], &issuer[55..]),
         hint: format!("View issuer {issuer} on Qubic Explorer"),
         url: format!("https://explorer.qubic.org/network/address/{issuer}"),
-        delisted,
     }))
 }
 
@@ -522,44 +528,97 @@ pub async fn approve(
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<bool, String> {
     let prompt = Prompt::new(authority);
-    #[cfg(target_os = "macos")]
-    {
-        match macos::dialog(
-            window,
-            serde_json::json!({
-                "title": "Transaction Confirmation",
-                "context": "Review and confirm your transaction",
-                "kind": summary.kind,
-                "contractIndex": summary.contract_index,
-                "transaction": true,
-                "password": false,
-                "fields": summary.fields,
-                "issuer": order_issuer(summary)?,
-            }),
-            Some(prompt),
-            check,
-        )
-        .await
-        {
-            Ok(macos::DialogResult::Accepted(None)) => Ok(true),
-            Ok(macos::DialogResult::Accepted(Some(_))) => {
-                Err("Unexpected password in transaction review".into())
-            }
-            Ok(macos::DialogResult::Cancelled) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    {
-        let card = transaction_cards::Card::Review(presentation::Review::from_summary(summary)?);
-        match transaction_cards::show(window, prompt, card, check).await? {
-            transaction_cards::Answer::Approved => Ok(true),
-            transaction_cards::Answer::Cancelled => Ok(false),
-            transaction_cards::Answer::Password(..) => {
-                Err("Unexpected password in transaction review".into())
+    let prompt_id = prompt.id;
+    let issuer = order_issuer(summary)?;
+    // A QX order card opens first. Rust then asks the indexer; only a confirmed answer enables approval.
+    let lookup = match issuer {
+        Some(_) => Some((
+            review_field(summary, "Asset")?,
+            review_field(summary, "Asset issuer")?,
+        )),
+        None => None,
+    };
+    let (opened, card_open) = oneshot::channel();
+    let check = move || {
+        check()?;
+        let _ = opened.send(());
+        Ok(())
+    };
+    let answered = AtomicBool::new(lookup.is_none());
+    let listing = async {
+        if let Some((symbol, issuer)) = lookup {
+            if card_open.await.is_ok() {
+                let listing = Listing::from(crate::chain_review::delisted(symbol, issuer).await);
+                answered.store(listing != Listing::Unknown, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    macos::qs_update_transaction_listing(prompt_id, listing as std::ffi::c_int);
+                }
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                {
+                    use tauri::Manager;
+                    let _ = window
+                        .app_handle()
+                        .run_on_main_thread(move || transaction_cards::update(prompt_id, listing));
+                }
             }
         }
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    let review = async {
+        let approved: Result<bool, String> = {
+            #[cfg(target_os = "macos")]
+            {
+                match macos::dialog(
+                    window,
+                    serde_json::json!({
+                        "title": "Transaction Confirmation",
+                        "context": "Review and confirm your transaction",
+                        "kind": summary.kind,
+                        "contractIndex": summary.contract_index,
+                        "transaction": true,
+                        "password": false,
+                        "fields": summary.fields,
+                        "issuer": issuer,
+                    }),
+                    Some(prompt),
+                    check,
+                )
+                .await
+                {
+                    Ok(macos::DialogResult::Accepted(None)) => Ok(true),
+                    Ok(macos::DialogResult::Accepted(Some(_))) => {
+                        Err("Unexpected password in transaction review".into())
+                    }
+                    Ok(macos::DialogResult::Cancelled) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            }
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            {
+                let card =
+                    transaction_cards::Card::Review(presentation::Review::from_summary(summary)?);
+                match transaction_cards::show(window, prompt, card, check).await? {
+                    transaction_cards::Answer::Approved => Ok(true),
+                    transaction_cards::Answer::Cancelled => Ok(false),
+                    transaction_cards::Answer::Password(..) => {
+                        Err("Unexpected password in transaction review".into())
+                    }
+                }
+            }
+        };
+        approved
+    };
+    // Closing the card drops the lookup and its request.
+    let approved = tokio::select! {
+        approved = review => approved?,
+        never = listing => match never {},
+    };
+    // The card enables approval only after the answer; hold Rust to the same rule.
+    if approved && !answered.load(Ordering::Acquire) {
+        return Err("Asset delisting status is not confirmed".into());
     }
+    Ok(approved)
 }
 
 pub async fn confirm_account_removal(
