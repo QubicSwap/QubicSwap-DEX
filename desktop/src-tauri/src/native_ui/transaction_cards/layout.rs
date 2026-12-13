@@ -52,6 +52,7 @@ impl Rect {
 pub enum Control {
     Password,
     Close,
+    Issuer,
     Cancel,
     Confirm,
     Clock,
@@ -84,6 +85,7 @@ pub enum Icon {
     Locked,
     NoLock,
     Arrow,
+    ExternalLink,
 }
 
 pub struct Item {
@@ -97,6 +99,7 @@ pub struct Item {
     pub rect: Rect,
     pub align: Align,
     pub caption: Option<String>,
+    pub hint: Option<String>,
     pub icon: Option<Icon>,
 }
 
@@ -118,6 +121,7 @@ pub fn shift_focus(
     use Control::*;
     let mut controls = match card {
         Card::Password { .. } => vec![Password, Cancel, Confirm],
+        Card::Review(review) if review.issuer.is_some() => vec![Close, Issuer, Cancel, Confirm],
         Card::Review(_) => vec![Close, Cancel, Confirm],
     };
     if picker {
@@ -174,6 +178,7 @@ impl Items<'_> {
             rect,
             align,
             caption: None,
+            hint: None,
             icon: None,
         });
     }
@@ -409,7 +414,11 @@ pub fn arrange(
                         badge_width + 12
                     })
                 .max(1);
-                let headline_height = measure(&review.headline, font, headline_width).1;
+                // Keep the native label's hit area clear of the issuer button.
+                let label_width = review.issuer.as_ref().map_or(headline_width, |_| {
+                    (measure(&review.headline, font, 0).0 + 2).min(headline_width)
+                });
+                let headline_height = measure(&review.headline, font, label_width).1;
                 let row_height = headline_height.max(if badge_width == 0 { 0 } else { 24 });
                 out.text(
                     &review.headline,
@@ -420,7 +429,7 @@ pub fn arrange(
                     Rect::new(
                         inset,
                         y + (row_height - headline_height) / 2,
-                        headline_width,
+                        label_width,
                         headline_height,
                     ),
                 );
@@ -447,7 +456,43 @@ pub fn arrange(
                     badge.fill = Some(fill);
                     badge.radius = 12;
                 }
-                y += row_height + 20;
+                let top = y;
+                y += row_height;
+                if let Some(issuer) = &review.issuer {
+                    let issuer_font = Font::new(10, false);
+                    let width = (measure(&issuer.label, issuer_font, 0).0 + 12 + 4 + 11).min(inner);
+                    let offset = label_width + 6;
+                    let rect = if offset + width <= headline_width {
+                        Rect::new(inset + offset, top + (row_height - 19) / 2, width, 19)
+                    } else {
+                        y += 4 + 19;
+                        Rect::new(inset, y - 19, width, 19)
+                    };
+                    let link = out.button(Control::Issuer, &issuer.label, rect);
+                    link.hint = Some(issuer.hint.clone());
+                    link.font = issuer_font;
+                    link.icon = Some(Icon::ExternalLink);
+                    link.color = 0x66f6ff;
+                    link.fill = Some(0x393e45);
+                    link.radius = 4;
+                    if issuer.delisted {
+                        let width = (measure("DELISTED", Font::new(10, true), 0).0 + 14).min(inner);
+                        out.text(
+                            "DELISTED",
+                            10,
+                            true,
+                            0xff7b8a,
+                            Align::Center,
+                            Rect::new(inset, y + 4, width, 18),
+                        );
+                        let pill = out.items.last_mut().unwrap();
+                        pill.fill = Some(0x3a262d);
+                        pill.border = Some(0x652833);
+                        pill.radius = 9;
+                        y += 4 + 18;
+                    }
+                }
+                y += 20;
             }
             for (index, (label, value)) in review.rows.iter().enumerate() {
                 if index != 0 {

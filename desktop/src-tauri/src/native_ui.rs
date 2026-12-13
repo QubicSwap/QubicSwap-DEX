@@ -468,6 +468,53 @@ pub async fn recovery_password(
     }
 }
 
+fn review_field<'a>(summary: &'a transaction::Summary, label: &str) -> Result<&'a str, String> {
+    summary
+        .fields
+        .iter()
+        .find(|field| field.label == label)
+        .map(|field| field.value.as_str())
+        .ok_or_else(|| format!("Missing transaction review term: {label}"))
+}
+
+#[derive(serde::Serialize)]
+struct OrderIssuer {
+    label: String,
+    hint: String,
+    url: String,
+    delisted: bool,
+}
+
+fn order_issuer(summary: &transaction::Summary) -> Result<Option<OrderIssuer>, String> {
+    use transaction::Kind::*;
+    if !matches!(
+        summary.kind,
+        PlaceAskOrder | PlaceBidOrder | CancelAskOrder | CancelBidOrder
+    ) {
+        return Ok(None);
+    }
+
+    // The decoder derives the 60-letter identity from the order's public key.
+    let issuer = review_field(summary, "Asset issuer")?;
+    // Match the indexer's delisted assets without trusting Exchange metadata.
+    let delisted = matches!(
+        (review_field(summary, "Asset")?, issuer),
+        (
+            "CODED",
+            "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI"
+        ) | (
+            "GARTH",
+            "GARTHFANXMPXMDPEZFQPWFPYMHOAWTKILINCTRMVLFFVATKVJRKEDYXGHJBF"
+        )
+    );
+    Ok(Some(OrderIssuer {
+        label: format!("{}...{}", &issuer[..5], &issuer[55..]),
+        hint: format!("View issuer {issuer} on Qubic Explorer"),
+        url: format!("https://explorer.qubic.org/network/address/{issuer}"),
+        delisted,
+    }))
+}
+
 pub async fn approve(
     window: &Window,
     summary: &transaction::Summary,
@@ -487,6 +534,7 @@ pub async fn approve(
                 "transaction": true,
                 "password": false,
                 "fields": summary.fields,
+                "issuer": order_issuer(summary)?,
             }),
             Some(prompt),
             check,

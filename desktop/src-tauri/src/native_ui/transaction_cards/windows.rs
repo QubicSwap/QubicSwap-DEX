@@ -309,7 +309,7 @@ impl Dialog {
                 Some(Control::Close) => "Close",
                 Some(Control::Clock) => "Signing lock",
                 Some(Control::Timeout(index)) => TIMEOUTS[index],
-                _ => &item.title,
+                _ => item.hint.as_deref().unwrap_or(&item.title),
             };
             let title = item
                 .caption
@@ -590,7 +590,7 @@ impl Dialog {
             }
             VK_RETURN => match focused {
                 Some(Password) => self.activate(Confirm),
-                Some(control @ (Clock | Timeout(_))) => self.activate(control),
+                Some(control @ (Issuer | Clock | Timeout(_))) => self.activate(control),
                 _ => {}
             },
             _ => return false,
@@ -600,6 +600,7 @@ impl Dialog {
 
     unsafe fn activate(&self, control: Control) {
         match control {
+            Control::Issuer => self.card.open_issuer(),
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
             Control::Clock => self.set_picker(!self.picker.get(), true),
             Control::Timeout(choice) => {
@@ -840,9 +841,13 @@ impl Dialog {
             fill(dc, &area, rgb);
         }
         let mut text_area = area;
-        let icon_size = self.px(22);
-        let circle_y = (area.bottom - icon_size) / 2;
         if let Some(icon) = item.icon {
+            let icon_size = self.px(if matches!(icon, Icon::ExternalLink) {
+                11
+            } else {
+                22
+            });
+            let circle_y = (area.bottom - icon_size) / 2;
             let x = match item.control {
                 Some(Control::Close) => (area.right - icon_size) / 2,
                 Some(Control::Clock) => {
@@ -851,6 +856,10 @@ impl Dialog {
                     text_area.left = x + icon_size + self.px(4);
                     text_area.right = text_area.left + width;
                     x
+                }
+                Some(Control::Issuer) => {
+                    text_area.right -= icon_size + self.px(4);
+                    area.right - self.px(6) - icon_size
                 }
                 Some(Control::Confirm) => {
                     text_area.left += self.px(18);
@@ -910,7 +919,12 @@ impl Dialog {
     }
 
     unsafe fn draw_icon(&self, dc: HDC, icon: Icon, x: i32, y: i32, rgb: u32) {
-        let pen = CreatePen(PS_SOLID, self.px(2).max(1), color(rgb));
+        let stroke = if matches!(icon, Icon::ExternalLink) {
+            1
+        } else {
+            2
+        };
+        let pen = CreatePen(PS_SOLID, self.px(stroke).max(1), color(rgb));
         let old_pen = SelectObject(dc, pen);
         let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         let point = |px, py| POINT {
@@ -937,6 +951,10 @@ impl Dialog {
             Icon::Arrow => {
                 line(&[(4, 11), (18, 11)]);
                 line(&[(12, 5), (18, 11), (12, 17)]);
+            }
+            Icon::ExternalLink => {
+                line(&[(2, 9), (9, 2)]);
+                line(&[(2, 2), (9, 2), (9, 9)]);
             }
             Icon::Locked => {
                 let (x1, y1, x2, y2) = shape(4, 9, 18, 19);

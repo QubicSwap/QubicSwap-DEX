@@ -426,6 +426,8 @@ impl Dialog {
                 "0 14px"
             } else if matches!(item.icon, Some(Icon::Arrow)) {
                 "0 18px"
+            } else if item.control == Some(Control::Issuer) {
+                "0 6px"
             } else {
                 "0"
             };
@@ -461,8 +463,8 @@ impl Dialog {
             Some(control) => {
                 let button = gtk::Button::new();
                 let text = make_label(item.align);
-                let horizontal =
-                    matches!(control, Control::Clock) || matches!(item.icon, Some(Icon::Arrow));
+                let horizontal = matches!(control, Control::Clock)
+                    || matches!(item.icon, Some(Icon::Arrow | Icon::ExternalLink));
                 let orientation = if horizontal {
                     gtk::Orientation::Horizontal
                 } else {
@@ -483,7 +485,7 @@ impl Dialog {
                     icon_color = Some(color);
                     if matches!(icon, Icon::Close) {
                         body.add(&area);
-                    } else if matches!(icon, Icon::Arrow) {
+                    } else if matches!(icon, Icon::Arrow | Icon::ExternalLink) {
                         body.pack_start(&text, true, true, 0);
                         body.pack_end(&area, false, false, 0);
                     } else {
@@ -506,7 +508,7 @@ impl Dialog {
                         Control::Close => accessible.set_name("Close"),
                         Control::Clock => accessible.set_name("Signing lock"),
                         Control::Timeout(index) => accessible.set_name(TIMEOUTS[index]),
-                        _ => accessible.set_name(&item.title),
+                        _ => accessible.set_name(item.hint.as_deref().unwrap_or(&item.title)),
                     }
                 }
                 let weak = Rc::downgrade(self);
@@ -658,7 +660,9 @@ impl Dialog {
             }
             keys::Return | keys::KP_Enter => match focused {
                 Some(Control::Password) => self.activate(Control::Confirm),
-                Some(control @ (Control::Clock | Control::Timeout(_))) => self.activate(control),
+                Some(control @ (Control::Issuer | Control::Clock | Control::Timeout(_))) => {
+                    self.activate(control)
+                }
                 _ => {}
             },
             keys::space if matches!(focused, Some(Control::Clock | Control::Timeout(_))) => {
@@ -671,6 +675,7 @@ impl Dialog {
 
     fn activate(self: &Rc<Self>, control: Control) {
         match control {
+            Control::Issuer => self.card.open_issuer(),
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
             Control::Clock => self.set_picker(!self.picker.get(), true),
             Control::Timeout(choice) => {
@@ -747,7 +752,12 @@ unsafe extern "C" fn place_viewport(
 
 fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
     let area = gtk::DrawingArea::new();
-    area.set_size_request(22, 22);
+    if matches!(icon, Icon::ExternalLink) {
+        area.set_size_request(11, 11);
+        area.set_valign(gtk::Align::Center);
+    } else {
+        area.set_size_request(22, 22);
+    }
     area.set_halign(gtk::Align::Center);
     let color = Rc::new(Cell::new(rgb));
     let paint_color = color.clone();
@@ -773,6 +783,15 @@ fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
                 cr.move_to(12.0, 5.0);
                 cr.line_to(18.0, 11.0);
                 cr.line_to(12.0, 17.0);
+            }
+            Icon::ExternalLink => {
+                cr.set_line_width(1.1);
+                cr.set_line_join(gtk::cairo::LineJoin::Round);
+                cr.move_to(2.0, 9.0);
+                cr.line_to(9.0, 2.0);
+                cr.move_to(2.0, 2.0);
+                cr.line_to(9.0, 2.0);
+                cr.line_to(9.0, 9.0);
             }
             Icon::Locked => {
                 cr.rectangle(4.0, 9.0, 14.0, 10.0);

@@ -21,6 +21,7 @@ pub(super) struct Review {
     pub title: String,
     pub headline: String,
     pub side: Option<Side>,
+    pub issuer: Option<super::OrderIssuer>,
     pub rows: Vec<(String, String)>,
     pub divider: Option<usize>,
     pub footer_divider: bool,
@@ -74,14 +75,7 @@ impl Review {
         use Kind::*;
 
         let kind = summary.kind;
-        let field = |label: &str| {
-            summary
-                .fields
-                .iter()
-                .find(|field| field.label == label)
-                .map(|field| field.value.as_str())
-                .ok_or_else(|| format!("Missing transaction review term: {label}"))
-        };
+        let field = |label: &str| super::review_field(summary, label);
         let number = |label: &str| -> Result<u128, String> {
             field(label)?
                 .parse::<u64>()
@@ -403,6 +397,7 @@ impl Review {
             title,
             headline,
             side,
+            issuer: super::order_issuer(summary)?,
             rows,
             divider,
             footer_divider,
@@ -447,6 +442,68 @@ mod tests {
     }
 
     #[test]
+    fn qx_order_issuer_comes_from_the_encoded_asset() {
+        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/frontend-transactions.json"
+        ))
+        .unwrap();
+        let bid = fixtures
+            .iter()
+            .find(|f| f["name"] == "AddToBidOrder")
+            .unwrap();
+        let mut bytes = STANDARD
+            .decode(bid["transaction"].as_str().unwrap())
+            .unwrap();
+        for (symbol, address, label, delisted) in [
+            (
+                "CODED",
+                "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI",
+                "CODED...GQAAI",
+                true,
+            ),
+            (
+                "CODED",
+                "CODEDCGWIUUJJBHTXYQWAOKVKJMDBXHOKMNDVAHDUEDNSQKVYYJGLSDAYKHG",
+                "CODED...AYKHG",
+                false,
+            ),
+            (
+                "GARTH",
+                "GARTHFANXMPXMDPEZFQPWFPYMHOAWTKILINCTRMVLFFVATKVJRKEDYXGHJBF",
+                "GARTH...GHJBF",
+                true,
+            ),
+            (
+                "GARTH",
+                "PHOENIXCLQOBHDZCHJOCKCPZVTKALQBMXYOEDBUHSDCJRMTUCUBPLSUFNBIE",
+                "PHOEN...FNBIE",
+                false,
+            ),
+            (
+                "OTHER",
+                "CODEDBUUDDYHECBVSUONSSWTOJRCLZSWHFHZIUWVFGNWVCKIWJCSDSWGQAAI",
+                "CODED...GQAAI",
+                false,
+            ),
+        ] {
+            bytes[80..112].copy_from_slice(&crate::keys::decode_identity(address).unwrap());
+            bytes[112..117].copy_from_slice(symbol.as_bytes());
+            let summary = crate::transaction::decode(&bytes, "order".into()).unwrap();
+            let issuer = Review::from_summary(&summary).unwrap().issuer.unwrap();
+            assert_eq!(issuer.label, label);
+            assert_eq!(
+                issuer.hint,
+                format!("View issuer {address} on Qubic Explorer")
+            );
+            assert_eq!(
+                issuer.url,
+                format!("https://explorer.qubic.org/network/address/{address}")
+            );
+            assert_eq!(issuer.delisted, delisted);
+        }
+    }
+
+    #[test]
     fn decoded_transaction_reviews_match_appkit_terms() {
         let fixtures: Vec<Value> = serde_json::from_str(include_str!(
             "../../tests/fixtures/frontend-transactions.json"
@@ -473,6 +530,7 @@ mod tests {
                     .extend(crate::escrow::review_fixture(summary.procedure).fields());
             }
             let review = Review::from_summary(&summary).unwrap();
+            assert_eq!(review.issuer.is_some(), review.side.is_some(), "{name}");
             assert_eq!(appkit_terms(name, review), terms, "{name}");
 
             if summary.kind == Kind::PlaceAskOrder {

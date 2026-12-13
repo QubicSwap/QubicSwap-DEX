@@ -993,6 +993,9 @@ static NSView *QSReviewDivider(NSView *parent) {
 @property(nonatomic, strong) NSView *footerDivider;
 @property(nonatomic) NSUInteger summaryDividerIndex;
 @property(nonatomic, strong) NSTextField *pair;
+@property(nonatomic, strong) NSButton *issuer;
+@property(nonatomic, strong) NSURL *issuerURL;
+@property(nonatomic, strong) NSTextField *delisted;
 @property(nonatomic, strong) NSTextField *side;
 @property(nonatomic, strong) NSArray<NSTextField *> *summaryLabels;
 @property(nonatomic, strong) NSArray<NSTextField *> *summaryValues;
@@ -1233,6 +1236,50 @@ static NSView *QSReviewDivider(NSView *parent) {
             badge.layer.backgroundColor = [self.side.textColor colorWithAlphaComponent:0.2].CGColor;
             [badge addSubview:self.side];
             [self.summary addSubview:badge];
+
+            NSDictionary *issuer = config[@"issuer"];
+            self.issuerURL = [NSURL URLWithString:issuer[@"url"]];
+            self.issuer = QSButton(issuer[@"label"], NSZeroRect, self, @selector(openIssuer:), NO, NO);
+            self.issuer.layer.cornerRadius = 4;
+            self.issuer.layer.borderWidth = 0;
+            self.issuer.layer.backgroundColor = QSColor(0x393e45).CGColor;
+            self.issuer.font = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
+            NSColor *issuerColor = QSColor(0x66f6ff);
+            self.issuer.imagePosition = NSImageRight;
+            self.issuer.imageHugsTitle = YES;
+            self.issuer.image = [NSImage imageWithSize:NSMakeSize(11, 11) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+                (void)rect;
+                [issuerColor setStroke];
+                NSBezierPath *arrow = [NSBezierPath bezierPath];
+                [arrow moveToPoint:NSMakePoint(2, 9)];
+                [arrow lineToPoint:NSMakePoint(9, 2)];
+                [arrow moveToPoint:NSMakePoint(2, 2)];
+                [arrow lineToPoint:NSMakePoint(9, 2)];
+                [arrow lineToPoint:NSMakePoint(9, 9)];
+                arrow.lineWidth = 1.1;
+                arrow.lineCapStyle = NSLineCapStyleRound;
+                arrow.lineJoinStyle = NSLineJoinStyleRound;
+                [arrow stroke];
+                return YES;
+            }];
+            self.issuer.attributedTitle = [[NSAttributedString alloc] initWithString:issuer[@"label"] attributes:@{
+                NSForegroundColorAttributeName: issuerColor, NSFontAttributeName: self.issuer.font
+            }];
+            self.issuer.accessibilityLabel = issuer[@"hint"];
+            [self.summary addSubview:self.issuer];
+            if ([issuer[@"delisted"] boolValue]) {
+                self.delisted = QSText(@"DELISTED", NSZeroRect, 10, QSColor(0xff7b8a));
+                self.delisted.font = [NSFont systemFontOfSize:10 weight:NSFontWeightBold];
+                self.delisted.alignment = NSTextAlignmentCenter;
+                QSDialogView *pill = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+                pill.wantsLayer = YES;
+                pill.layer.cornerRadius = 9;
+                pill.layer.backgroundColor = QSColor(0x3a262d).CGColor;
+                pill.layer.borderColor = QSColor(0x652833).CGColor;
+                pill.layer.borderWidth = 1;
+                [pill addSubview:self.delisted];
+                [self.summary addSubview:pill];
+            }
         }
         NSMutableArray *summaryLabels = [NSMutableArray array], *summaryValues = [NSMutableArray array];
         for (NSUInteger index = 0; index < rowNames.count; index++) {
@@ -1337,6 +1384,21 @@ static NSView *QSReviewDivider(NSView *parent) {
     owner.error.stringValue = @"";
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.profileFileURL]];
 }
+- (void)begin {
+    [super begin];
+    self.issuer.focusRingType = NSFocusRingTypeExterior;
+}
+- (void)openIssuer:(id)sender {
+    [NSWorkspace.sharedWorkspace openURL:self.issuerURL];
+}
+- (BOOL)handleDialogEvent:(NSEvent *)event {
+    if (self.issuer && event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)
+        && [self focusedView] == self.issuer) {
+        [self.issuer performClick:nil];
+        return YES;
+    }
+    return [super handleDialogEvent:event];
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     if (!self.transactionPresentation) {
         [super resizeSubviewsWithOldSize:oldSize];
@@ -1378,6 +1440,24 @@ static NSView *QSReviewDivider(NSView *parent) {
                 self.side.superview.frame = NSMakeRect(width - badgeWidth, (headingHeight - 24) / 2, badgeWidth, 24);
                 CGFloat textHeight = ceil([self.side.cell cellSizeForBounds:NSMakeRect(0, 0, badgeWidth, CGFLOAT_MAX)].height);
                 self.side.frame = NSMakeRect(0, floor((24 - textHeight) / 2), badgeWidth, textHeight);
+            }
+            if (self.issuer) {
+                CGFloat offset = ceil([self.pair.stringValue sizeWithAttributes:@{NSFontAttributeName:self.pair.font}].width) + 8;
+                CGFloat issuerWidth = MIN(width, ceil(self.issuer.attributedTitle.size.width) + 12 + 4 + 11);
+                if (offset + issuerWidth <= pairWidth) {
+                    [self.pair setFrameSize:NSMakeSize(offset - 2, pairHeight)];
+                    self.issuer.frame = NSMakeRect(offset, floor((headingHeight - 19) / 2), issuerWidth, 19);
+                } else {
+                    self.issuer.frame = NSMakeRect(0, headingHeight + 4, issuerWidth, 19);
+                    headingHeight += 4 + 19;
+                }
+                if (self.delisted) {
+                    CGFloat pillWidth = MIN(width, ceil([self.delisted.stringValue sizeWithAttributes:@{NSFontAttributeName:self.delisted.font}].width) + 14);
+                    self.delisted.superview.frame = NSMakeRect(0, headingHeight + 4, pillWidth, 18);
+                    CGFloat height = ceil(self.delisted.cell.cellSize.height);
+                    self.delisted.frame = NSMakeRect(0, floor((18 - height) / 2), pillWidth, height);
+                    headingHeight += 4 + 18;
+                }
             }
             rowY = headingHeight + 20;
         }
@@ -1513,6 +1593,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             NSButton *cancel, *confirm;
             NSButton *close = nil;
             NSButton *locateFile = nil;
+            NSButton *issuer = nil;
             if (password && [config[@"recovery"] boolValue]) {
                 QSRecoveryPasswordOverlay *recovery = [[QSRecoveryPasswordOverlay alloc] initWithParent:parent owner:dialog config:config];
                 overlay = recovery;
@@ -1530,6 +1611,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
                 confirm = review.confirm;
                 close = review.close;
                 locateFile = review.locateFile;
+                issuer = review.issuer;
             }
             if (!overlay) return -1;
             overlay.backgroundView = transaction ? background : nil;
@@ -1538,6 +1620,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             if (dialog.password) [focus addObject:dialog.password];
             if (close) [focus addObject:close];
             if (locateFile) [focus addObject:locateFile];
+            if (issuer) [focus addObject:issuer];
             [focus addObjectsFromArray:@[cancel, confirm]];
             overlay.focusViews = focus;
             overlay.initialFocus = dialog.password ?: cancel;

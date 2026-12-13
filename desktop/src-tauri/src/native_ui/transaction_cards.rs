@@ -20,6 +20,16 @@ pub(super) enum Card {
     Review(Review),
 }
 
+impl Card {
+    fn open_issuer(&self) {
+        let Card::Review(review) = self else { return };
+        let Some(issuer) = &review.issuer else { return };
+        if tauri_plugin_opener::open_url(&issuer.url, None::<&str>).is_err() {
+            eprintln!("Could not open the issuer in Qubic Explorer");
+        }
+    }
+}
+
 pub(super) enum Answer {
     Password(Zeroizing<String>, usize),
     Approved,
