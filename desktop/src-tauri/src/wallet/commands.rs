@@ -205,7 +205,7 @@ pub async fn wallet_pick_import_file(
         .and_then(|name| name.to_str())
         .unwrap_or(&file_name)
         .to_owned();
-    let token = id();
+    let token = id()?;
     let consent = format.conversion_prompt();
     let mut w = state.wallet()?;
     w.check_signer_generation(generation)?;
@@ -963,7 +963,7 @@ pub async fn wallet_sign(
 ) -> Result<Option<String>, String> {
     authorized(window.label(), &["main"])?;
     let bytes = input::decode_transaction(&transaction)?;
-    let summary = transaction::decode(&bytes, id())?;
+    let summary = transaction::decode(&bytes, id()?)?;
     transaction::check_schedule(summary.tick, tick_offset)?;
     let request_id = summary.id.clone();
     let interaction = native_ui::interaction()?;

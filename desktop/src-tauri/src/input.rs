@@ -69,7 +69,10 @@ mod tests {
 
     #[test]
     fn wallet_read_accepts_the_cap_and_refuses_one_more_byte() {
-        let path = std::env::temp_dir().join(format!("qubic-wallet-cap-{}", rand::random::<u64>()));
+        let path = std::env::temp_dir().join(format!(
+            "qubic-wallet-cap-{}",
+            u64::from_ne_bytes(crate::keys::random_bytes().unwrap())
+        ));
         let file = File::create(&path).unwrap();
         file.set_len(MAX_WALLET_FILE_BYTES as u64).unwrap();
         assert_eq!(

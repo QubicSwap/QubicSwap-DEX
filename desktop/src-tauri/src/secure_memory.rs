@@ -5,7 +5,7 @@
 //! to their own stack/registers; two XOR shares protect only against disclosure of one share.
 
 use libsodium_sys as sodium;
-use rand::{rngs::OsRng, RngCore};
+use ring::rand::{SecureRandom, SystemRandom};
 use std::{ptr::NonNull, slice};
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -246,8 +246,8 @@ impl FragmentedKey {
         }
         let mut random = ProtectedBytes::allocate(32)?;
         random.with_write(|bytes| {
-            OsRng
-                .try_fill_bytes(bytes)
+            SystemRandom::new()
+                .fill(bytes)
                 .map_err(|_| "Protected key randomness failed".to_string())
         })?;
         let mut masked = ProtectedBytes::allocate(32)?;

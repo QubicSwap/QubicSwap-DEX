@@ -3,6 +3,7 @@
 //! is Zeroizing. Native signing explicitly wipes its named scratch arrays; compiler-created
 //! stack spills/register copies and cryptographic crate scratch remain outside that guarantee.
 
+use crate::keys::random_bytes as random;
 use crate::{
     keys,
     secure_memory::{FragmentedKey, ProtectedBytes},
@@ -10,7 +11,6 @@ use crate::{
 use aes_gcm::{aead::AeadInPlace, Aes256Gcm, KeyInit, Nonce, Tag};
 use argon2::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
-use rand::{rngs::OsRng, RngCore};
 use serde::{
     de::{DeserializeSeed, MapAccess, Visitor},
     ser::{SerializeMap, SerializeSeq},
@@ -115,14 +115,6 @@ struct Payload<'a> {
     metadata: Value,
     #[serde(flatten)]
     extra: Map<String, Value>,
-}
-
-fn random<const N: usize>() -> Result<[u8; N], String> {
-    let mut bytes = [0; N];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|_| "Wallet randomness failed")?;
-    Ok(bytes)
 }
 
 fn derive_argon2(password: &str, salt: &[u8], lanes: u32) -> Result<ProtectedBytes, String> {
@@ -372,8 +364,28 @@ fn validate_payload(payload: &Payload<'_>) -> Result<Vec<Account>, String> {
     Ok(accounts)
 }
 
+// Keep the wallet's UTC offset and millisecond, microsecond or nanosecond precision.
+fn timestamp() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    let mut stamp = format!(
+        "{}T{:02}:{:02}:{:02}",
+        now.date(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    );
+    let nanos = now.nanosecond();
+    if nanos != 0 {
+        let fraction = format!("{nanos:09}");
+        stamp.push('.');
+        stamp.push_str(fraction.trim_end_matches("000"));
+    }
+    stamp.push_str("+00:00");
+    stamp
+}
+
 fn metadata() -> Value {
-    json!({"createdAt":chrono::Utc::now().to_rfc3339(),"updatedAt":chrono::Utc::now().to_rfc3339(),"appVersion":"QubicSwap Desktop 0.1.0","schemaVersion":3})
+    json!({"createdAt":timestamp(),"updatedAt":timestamp(),"appVersion":"QubicSwap Desktop 0.1.0","schemaVersion":3})
 }
 struct SeedNumbers<'a>(&'a [u8]);
 impl Serialize for SeedNumbers<'_> {
@@ -496,7 +508,7 @@ pub fn new(password: &str, mut seed: ProtectedBytes, name: String) -> Result<Unl
         name,
         watch_only: false,
     };
-    let created_at = chrono::Utc::now().to_rfc3339();
+    let created_at = timestamp();
     let salt = random()?;
     let mut secret = derive(password, &salt)?;
     let plain = seed.with_read(|seed| {
@@ -577,11 +589,11 @@ impl Unlocked {
             name,
             watch_only: false,
         };
-        let created_at = chrono::Utc::now().to_rfc3339();
+        let created_at = timestamp();
         let mut original = self.plaintext()?;
         let updated = original.with_read(|plain| {
             let mut payload = parse_payload(plain)?;
-            payload.metadata["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+            payload.metadata["updatedAt"] = json!(timestamp());
             seed.with_read(|seed| {
                 serialize_protected(&WrittenPayload {
                     version: payload.version,
@@ -634,7 +646,7 @@ impl Unlocked {
             payload.seeds[index]
                 .details
                 .insert("alias".into(), json!(renamed.name));
-            payload.metadata["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+            payload.metadata["updatedAt"] = json!(timestamp());
             serialize_protected(&payload)
         })?;
         drop(original);
@@ -670,7 +682,7 @@ impl Unlocked {
         let updated = original.with_read(|plain| {
             let mut payload = parse_payload(plain)?;
             payload.seeds.remove(index);
-            payload.metadata["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+            payload.metadata["updatedAt"] = json!(timestamp());
             serialize_protected(&payload)
         })?;
         drop(original);
@@ -1062,8 +1074,9 @@ mod tests {
                 let start = bytes.as_ptr() as usize;
                 let end = start + bytes.len();
                 for entry in &payload.seeds {
-                    chrono::DateTime::parse_from_rfc3339(
+                    time::OffsetDateTime::parse(
                         entry.details["createdAt"].as_str().unwrap(),
+                        &time::format_description::well_known::Rfc3339,
                     )
                     .unwrap();
                     let raw = entry.secret.unwrap().get();

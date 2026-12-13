@@ -329,7 +329,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!(
             "qubicswap-storage-{}-{}",
             std::process::id(),
-            rand::random::<u64>()
+            u64::from_ne_bytes(crate::keys::random_bytes().unwrap())
         ));
         fs::create_dir_all(&directory).unwrap();
         directory

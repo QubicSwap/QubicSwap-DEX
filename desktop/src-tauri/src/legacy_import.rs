@@ -1,17 +1,13 @@
-//! Import-only legacy conversion uses the rsa crate's ordinary-heap arithmetic and
-//! OAEP output. OAEP plaintext and base64/BigUint temporaries are immediately Zeroizing;
-//! retained seed bytes and decoded JWK JSON use protected memory. RsaPrivateKey's native
-//! Drop zeroizes d, primes, and precomputed values (it does not implement Zeroize, so it
-//! cannot be placed in Zeroizing). Internal arithmetic scratch and reallocations are
-//! library-controlled; JSON unescaping may also use parser scratch. This path does not
-//! claim comprehensive guarded RSA arithmetic or parser scratch.
+//! Only the legacy importer needs RSA. Decoded JWK JSON and retained seeds live in
+//! protected memory. We wipe decoded fields, private components and OAEP output.
+//! The parser and RSA library also use ordinary scratch memory outside our control.
 
 use super::*;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use rsa::{BigUint, Oaep, RsaPrivateKey};
+use rsa::{BoxedUint, Oaep, PrivateKey};
 use std::cell::RefCell;
 
 fn b64(value: &Value) -> Result<Vec<u8>, String> {
@@ -40,7 +36,7 @@ struct Jwk<'a> {
     #[serde(borrow)]
     q: &'a RawValue,
 }
-fn big(raw: &RawValue) -> Result<Zeroizing<BigUint>, String> {
+fn jwk_bytes(raw: &RawValue) -> Result<Zeroizing<Vec<u8>>, String> {
     let encoded: SecretString<'_> =
         serde_json::from_str(raw.get()).map_err(|_| "Invalid RSA field")?;
     let mut bytes = Zeroizing::new(vec![
@@ -50,20 +46,27 @@ fn big(raw: &RawValue) -> Result<Zeroizing<BigUint>, String> {
     let length = URL_SAFE_NO_PAD
         .decode_slice(encoded.as_str(), &mut *bytes)
         .map_err(|_| "Invalid RSA encoding")?;
-    Ok(Zeroizing::new(BigUint::from_bytes_be(&bytes[..length])))
+    bytes.truncate(length);
+    Ok(bytes)
 }
-fn rsa_key(bytes: &[u8]) -> Result<RsaPrivateKey, String> {
+
+fn rsa_key(bytes: &[u8]) -> Result<PrivateKey, String> {
     let jwk: Jwk<'_> = serde_json::from_slice(bytes).map_err(|_| "Malformed legacy key")?;
-    let mut n = big(jwk.n)?;
-    let mut e = big(jwk.e)?;
-    let mut d = big(jwk.d)?;
-    let mut p = big(jwk.p)?;
-    let mut q = big(jwk.q)?;
-    // With both primes supplied, from_components constructs a key before validation;
-    // its own ZeroizeOnDrop handles private values on validation failure as well.
-    RsaPrivateKey::from_components(
-        std::mem::take(&mut *n),
-        std::mem::take(&mut *e),
+    let modulus = jwk_bytes(jwk.n)?;
+    let n = BoxedUint::from_be_slice_vartime(&modulus);
+    let e = BoxedUint::from_be_slice_vartime(&jwk_bytes(jwk.e)?);
+    // Use the public modulus width for private fields, including uneven legacy factors.
+    let private = |raw| {
+        BoxedUint::from_be_slice(&jwk_bytes(raw)?, (modulus.len() * 8) as u32)
+            .map(Zeroizing::new)
+            .map_err(|_| "Invalid legacy RSA key".to_string())
+    };
+    let mut d = private(jwk.d)?;
+    let mut p = private(jwk.p)?;
+    let mut q = private(jwk.q)?;
+    PrivateKey::from_components_with_wide_primes(
+        n,
+        e,
         std::mem::take(&mut *d),
         vec![std::mem::take(&mut *p), std::mem::take(&mut *q)],
     )
@@ -74,13 +77,16 @@ fn legacy_account(entry: &Value) -> Result<Account, String> {
     account(entry.as_object().ok_or("Invalid legacy account")?)
 }
 fn decode_seed(
-    rsa: &RsaPrivateKey,
+    rsa: &PrivateKey,
     entry: &Value,
     scratch: &mut ProtectedBytes,
 ) -> Result<(), String> {
     let bytes = Zeroizing::new(
-        rsa.decrypt(Oaep::new::<Sha256>(), &b64(&entry["encryptedSeed"])?)
-            .map_err(|_| "Corrupt legacy account")?,
+        rsa.decrypt(
+            Oaep::<rsa::sha2::Sha256>::new(),
+            &b64(&entry["encryptedSeed"])?,
+        )
+        .map_err(|_| "Corrupt legacy account")?,
     );
     if bytes.len() != 55 {
         return Err("Seed must contain 55 lowercase letters".into());
@@ -95,7 +101,7 @@ fn decode_seed(
 // JSON. RSA output is wiped after each decode rather than retaining one seed per account.
 struct ImportedEntries<'a> {
     entries: &'a [Value],
-    rsa: &'a RsaPrivateKey,
+    rsa: &'a PrivateKey,
     scratch: RefCell<ProtectedBytes>,
 }
 struct ImportedEntry<'a, 'b> {

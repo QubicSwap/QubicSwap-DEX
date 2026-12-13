@@ -16,7 +16,6 @@ use crate::{
     wallet_file,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -224,10 +223,9 @@ impl WalletState {
         }
     }
 }
-fn id() -> String {
-    let mut bytes = [0; 16];
-    OsRng.fill_bytes(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn id() -> Result<String, String> {
+    let bytes = keys::random_bytes::<16>()?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 fn authorized(label: &str, labels: &[&str]) -> Result<(), String> {
     if labels.contains(&label) {
@@ -630,7 +628,7 @@ impl Wallet {
     fn add_wallet(&mut self, name: String, unlocked: Unlocked) -> Result<(), String> {
         self.signed_out()?;
         ensure_name(&name)?;
-        let wallet_id = id();
+        let wallet_id = id()?;
         let encrypted = unlocked.encode();
         let accounts = unlocked
             .accounts()

@@ -639,7 +639,7 @@ fn seed_screen_completion_rejects_changed_authority_or_account() {
     fs::remove_dir_all(directory).unwrap();
 }
 fn local_wallet() -> Wallet {
-    let directory = std::env::temp_dir().join(format!("qubicswap-data-test-{}", id()));
+    let directory = std::env::temp_dir().join(format!("qubicswap-data-test-{}", id().unwrap()));
     let mut wallet = Wallet::load(directory).unwrap();
     wallet
         .add_wallet(
@@ -730,7 +730,7 @@ fn profile_rename_retries_a_failed_settings_write_without_a_signer_or_wallet_fil
 
 #[test]
 fn external_imports_become_managed_v3_wallets() {
-    let directory = std::env::temp_dir().join(format!("qubicswap-import-test-{}", id()));
+    let directory = std::env::temp_dir().join(format!("qubicswap-import-test-{}", id().unwrap()));
     let mut wallet = Wallet::load(directory.clone()).unwrap();
     for (name, bytes) in [
         (
@@ -1843,7 +1843,8 @@ fn native_removal_requires_the_original_generation_and_deletion_requires_the_aut
 }
 #[test]
 fn corrupt_wallet_is_unavailable_and_never_reset() {
-    let directory = std::env::temp_dir().join(format!("qubicswap-corrupt-data-test-{}", id()));
+    let directory =
+        std::env::temp_dir().join(format!("qubicswap-corrupt-data-test-{}", id().unwrap()));
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
     fs::write(&path, b"{broken").unwrap();
@@ -1932,7 +1933,7 @@ fn locking_signing_keeps_the_profile_and_its_encrypted_file() {
     let (sender, receiver) = oneshot::channel();
     let mut unsigned = vec![0; 80];
     unsigned[64] = 1;
-    let mut summary = transaction::decode(&unsigned, id()).unwrap();
+    let mut summary = transaction::decode(&unsigned, id().unwrap()).unwrap();
     summary.source = identity_before.clone().unwrap();
     w.pending = Some(Pending {
         bytes: unsigned,
@@ -2092,7 +2093,7 @@ fn password_connect_installs_signer_and_disconnect_cancels_signing() {
             bytes[64] = 1;
             bytes
         },
-        id(),
+        id().unwrap(),
     )
     .unwrap();
     summary.source = w.data.as_ref().unwrap().active_identity.clone().unwrap();
@@ -2538,7 +2539,8 @@ fn duplicate_identity_cannot_cross_profiles_for_signing_selection_or_management(
 }
 #[test]
 fn first_wallet_settings_failure_keeps_a_complete_wallet_and_reports_its_recovery_path() {
-    let directory = std::env::temp_dir().join(format!("qubicswap-first-wallet-test-{}", id()));
+    let directory =
+        std::env::temp_dir().join(format!("qubicswap-first-wallet-test-{}", id().unwrap()));
     let mut wallet = Wallet::load(directory.clone()).unwrap();
     let unlocked = wallet_crypto::new(
         "synthetic-wallet-password",

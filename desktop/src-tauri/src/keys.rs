@@ -1,5 +1,5 @@
 use crate::secure_memory::ProtectedBytes;
-use rand::{rngs::OsRng, RngCore};
+use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 extern "C" {
     fn qubic_public(digits: *const u8, output: *mut u8);
@@ -19,14 +19,22 @@ pub fn seed_digits(seed: &[u8]) -> Result<ProtectedBytes, String> {
     })?;
     Ok(digits)
 }
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "Wallet randomness failed")?;
+    Ok(bytes)
+}
+
 pub fn random_seed() -> Result<ProtectedBytes, String> {
     let mut seed = ProtectedBytes::allocate(55)?;
     seed.with_write(|bytes| {
+        let rng = SystemRandom::new();
         let mut byte = Zeroizing::new([0]);
         for letter in bytes {
             loop {
-                OsRng
-                    .try_fill_bytes(&mut *byte)
+                rng.fill(&mut *byte)
                     .map_err(|_| "Could not generate a wallet seed")?;
                 if byte[0] < 234 {
                     *letter = b'a' + byte[0] % 26;

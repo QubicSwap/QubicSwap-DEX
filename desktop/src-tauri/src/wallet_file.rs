@@ -343,9 +343,10 @@ fn write_at(
     };
     let output = match mode {
         WriteMode::CreateNew => destination.to_path_buf(),
-        WriteMode::Replace => {
-            destination.with_file_name(format!(".qubic-wallet-{:016x}.tmp", rand::random::<u64>()))
-        }
+        WriteMode::Replace => destination.with_file_name(format!(
+            ".qubic-wallet-{:016x}.tmp",
+            u64::from_ne_bytes(crate::keys::random_bytes()?)
+        )),
     };
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -400,7 +401,7 @@ mod tests {
             let directory = std::env::temp_dir().join(format!(
                 "qubicswap-wallet-file-{}-{}",
                 std::process::id(),
-                rand::random::<u64>()
+                u64::from_ne_bytes(crate::keys::random_bytes().unwrap())
             ));
             fs::create_dir_all(directory.join("wallet")).unwrap();
             Self(directory)

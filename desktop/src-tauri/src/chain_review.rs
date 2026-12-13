@@ -47,14 +47,15 @@ pub(crate) async fn check_ipo(summary: &Summary, epoch: u32) -> Result<(), Strin
         .error_for_status()
         .map_err(|_| "IPO request failed")?;
     let value = input::response_json(response).await?;
-    let start = chrono::DateTime::parse_from_rfc3339(
+    let start = time::OffsetDateTime::parse(
         value["epochStart"]
             .as_str()
             .ok_or("Invalid IPO epoch start")?,
+        &time::format_description::well_known::Rfc3339,
     )
     .map_err(|_| "Invalid IPO epoch start")?;
-    let now = chrono::Utc::now();
-    if now < start || now >= start + chrono::Duration::days(7) {
+    let elapsed = time::OffsetDateTime::now_utc() - start;
+    if !(time::Duration::ZERO..time::Duration::days(7)).contains(&elapsed) {
         return Err("IPO bidding is closed".into());
     }
     if value["stale"] != false

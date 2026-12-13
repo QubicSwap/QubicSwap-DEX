@@ -147,7 +147,10 @@ mod tests {
 
     #[test]
     fn remembers_rotations_and_rejects_rollbacks_across_launches() {
-        let dir = std::env::temp_dir().join(format!("exchange-{}", rand::random::<u128>()));
+        let dir = std::env::temp_dir().join(format!(
+            "exchange-{}",
+            u128::from_ne_bytes(crate::keys::random_bytes().unwrap())
+        ));
         let accept = |generation, published_at, digest: &str| {
             VerifiedRelease {
                 authority: "first-root".into(),
