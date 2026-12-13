@@ -21,3 +21,9 @@ an overlapping watchlist entry, a separate watch-only address and unsupported
 contact/template/network-history data. Negative and escaped-string fixtures
 verify rejection of invalid seeds and decoding of JSON escapes. They were not
 exported by a running Qubic.NET application.
+
+`exchange-signing.json` contains public CryptoKit test data. The original
+authorization and a rotated key's signature over `Example release` with a
+trailing newline exercise the native verifier without any private keys.
+
+`appkit-review-terms.json` records the title, headline, badge, rows, divider, footer divider and action text rendered by AppKit for each synthetic frontend transaction. The Rust presentation test decodes the same bytes and builds indexed Escrow rows from a synthetic canonical snapshot.

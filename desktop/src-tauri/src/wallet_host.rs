@@ -18,11 +18,7 @@ fn wallet_navigation(url: &Url, development_url: Option<&Url>) -> bool {
     (bundled || development) && url.path() == "/native-wallet.html" && url.query().is_none()
 }
 
-pub async fn show(
-    app: &AppHandle,
-    overlay: bool,
-    request: Option<(String, u64)>,
-) -> Result<(), String> {
+pub async fn show(app: &AppHandle) -> Result<(), String> {
     let _transition = TRANSITION.lock().await;
     let app = app.clone();
     // WebView2 child creation must run outside a synchronous command/main-thread handler.
@@ -63,25 +59,13 @@ pub async fn show(
             }
         };
         let (sender, receiver) = std::sync::mpsc::channel();
-        let presentation_app = app.clone();
         app.run_on_main_thread(move || {
             let result = (|| {
                 // Opening may have queued before a native input took ownership of focus.
                 if native_ui::is_interacting() {
                     return Err("Finish the native wallet operation first".into());
                 }
-                if let Some((request_id, generation)) = request {
-                    crate::wallet::check_transaction_presentation(
-                        &presentation_app,
-                        &request_id,
-                        generation,
-                    )?;
-                }
-                if overlay {
-                    exchange.show().map_err(|error| error.to_string())?;
-                } else {
-                    exchange.hide().map_err(|error| error.to_string())?;
-                }
+                exchange.hide().map_err(|error| error.to_string())?;
                 wallet.show().map_err(|error| error.to_string())?;
                 let _ = wallet.emit("wallet-shown", ());
                 window.set_focus().map_err(|error| error.to_string())?;
@@ -96,15 +80,7 @@ pub async fn show(
     .map_err(|error| error.to_string())?
 }
 
-pub async fn hide(app: &AppHandle) -> Result<(), String> {
-    hide_view(app, None).await.map(|_| ())
-}
-
-pub async fn dismiss_transaction(app: &AppHandle, generation: u64) -> Result<bool, String> {
-    hide_view(app, Some(generation)).await
-}
-
-async fn hide_view(app: &AppHandle, generation: Option<u64>) -> Result<bool, String> {
+pub async fn hide(app: &AppHandle, prompt: usize) -> Result<(), String> {
     let _transition = TRANSITION.lock().await;
     let window = app.get_window("main").ok_or("Main window is unavailable")?;
     let exchange = app
@@ -112,10 +88,9 @@ async fn hide_view(app: &AppHandle, generation: Option<u64>) -> Result<bool, Str
         .ok_or("Exchange view is unavailable")?;
     let wallet = app.get_webview("wallet");
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let dismissal_app = app.clone();
     app.run_on_main_thread(move || {
-        let dismiss = || {
-            // Native teardown restores old view visibility before this host changes it.
+        let result = (|| {
+            native_ui::dismiss_transaction_prompt(prompt);
             native_ui::cancel_dialogs();
             if let Some(wallet) = wallet {
                 wallet.hide().map_err(|error| error.to_string())?;
@@ -123,13 +98,7 @@ async fn hide_view(app: &AppHandle, generation: Option<u64>) -> Result<bool, Str
             exchange.show().map_err(|error| error.to_string())?;
             window.set_focus().map_err(|error| error.to_string())?;
             exchange.set_focus().map_err(|error| error.to_string())
-        };
-        let result = match generation {
-            Some(generation) => {
-                crate::wallet::complete_transaction_dismissal(&dismissal_app, generation, dismiss)
-            }
-            None => dismiss().map(|()| true),
-        };
+        })();
         let _ = sender.send(result);
     })
     .map_err(|error| error.to_string())?;

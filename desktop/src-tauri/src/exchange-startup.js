@@ -109,8 +109,10 @@
 
       #qs-exchange-unavailable [role="status"]:empty { margin-top: 0; }
     `;
-    document.head.append(style);
-    document.body.innerHTML = `
+    // A slow WebView can finish loading before Vue mounts. Leave its root in place
+    // so mounting replaces the offline screen and its styles.
+    const root = document.getElementById('app') || document.body;
+    root.innerHTML = `
       <main id="qs-exchange-unavailable">
         <section>
           <div class="status-accent" aria-hidden="true"></div>
@@ -123,7 +125,8 @@
       </main>
     `;
 
-    const screen = document.querySelector('#qs-exchange-unavailable');
+    root.prepend(style);
+    const screen = root.querySelector('#qs-exchange-unavailable');
     screen.querySelector('button').addEventListener('click', async () => {
       try {
         await window.__TAURI_INTERNALS__.invoke('wallet_open', { page: 'settings' });
@@ -134,7 +137,7 @@
   }
 
   window.addEventListener('qubicswap-exchange-startup-failed', showUnavailableExchange, { once: true });
-  window.addEventListener('DOMContentLoaded', () => {
+  window.addEventListener('load', () => {
     if (!document.querySelector('#app[data-v-app]')) showUnavailableExchange();
   }, { once: true });
 })();

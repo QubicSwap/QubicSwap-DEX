@@ -3,9 +3,15 @@
 
 use crate::{secure_memory::ProtectedBytes, transaction, wallet::SigningTimeout};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tauri::Window;
+use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod presentation;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod transaction_cards;
 
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 static INTERACTION: AtomicBool = AtomicBool::new(false);
@@ -31,6 +37,70 @@ pub fn interaction() -> Result<Guard, String> {
         .map_err(|_| "Another wallet operation is in progress".into())
 }
 
+const SIGNING_TIMEOUTS: [SigningTimeout; 6] = [
+    SigningTimeout::EachTransaction,
+    SigningTimeout::TwoMinutes,
+    SigningTimeout::FiveMinutes,
+    SigningTimeout::ThirtyMinutes,
+    SigningTimeout::TwentyFourHours,
+    SigningTimeout::NoInactivityLock,
+];
+
+static NEXT_PROMPT: AtomicUsize = AtomicUsize::new(1);
+static TRANSACTION_PROMPT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn transaction_prompt() -> usize {
+    TRANSACTION_PROMPT.load(Ordering::Acquire)
+}
+
+/// Called on the UI thread before changing the views restored by this prompt.
+pub fn dismiss_transaction_prompt(id: usize) {
+    if id == 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        macos::qs_cancel_transaction_dialog(id);
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    transaction_cards::cancel(id);
+}
+
+struct Prompt<'a> {
+    id: usize,
+    authority: &'a watch::Receiver<()>,
+}
+
+impl Drop for Prompt<'_> {
+    fn drop(&mut self) {
+        TRANSACTION_PROMPT.store(0, Ordering::Release);
+    }
+}
+
+impl<'a> Prompt<'a> {
+    fn new(authority: &'a watch::Receiver<()>) -> Self {
+        let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
+        TRANSACTION_PROMPT.store(id, Ordering::Release);
+        Self { id, authority }
+    }
+
+    async fn wait<T>(
+        &self,
+        mut result: oneshot::Receiver<Result<T, String>>,
+        dismiss: impl FnOnce(usize) -> Result<(), String>,
+    ) -> Result<T, String> {
+        let mut authority = self.authority.clone();
+        let closed = || "Native security dialog closed unexpectedly".to_string();
+        tokio::select! {
+            response = &mut result => response.map_err(|_| closed())?,
+            _ = authority.changed() => {
+                dismiss(self.id)?;
+                result.await.map_err(|_| closed())?
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
@@ -39,17 +109,6 @@ mod macos {
     use std::cell::Cell;
     use std::ffi::{c_char, c_int, c_void, CString};
     use tauri::Manager;
-    use tokio::sync::oneshot;
-
-    // Keep the order aligned with the native timeout buttons.
-    pub const SIGNING_TIMEOUTS: [SigningTimeout; 6] = [
-        SigningTimeout::EachTransaction,
-        SigningTimeout::TwoMinutes,
-        SigningTimeout::FiveMinutes,
-        SigningTimeout::ThirtyMinutes,
-        SigningTimeout::TwentyFourHours,
-        SigningTimeout::NoInactivityLock,
-    ];
 
     pub enum PasswordEntry {
         Recovery(Zeroizing<String>),
@@ -90,6 +149,7 @@ mod macos {
         ) -> c_int;
         pub fn qs_cancel_seed_dialog();
         pub fn qs_cancel_security_dialog();
+        pub fn qs_cancel_transaction_dialog(prompt: usize);
     }
 
     extern "C" fn receive_password(
@@ -122,10 +182,14 @@ mod macos {
 
     pub async fn dialog(
         window: &Window,
-        public: serde_json::Value,
+        mut public: serde_json::Value,
+        prompt: Option<Prompt<'_>>,
         check: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<DialogResult, String> {
-        let transaction = public["transaction"].as_bool() == Some(true);
+        let transaction = prompt.is_some();
+        if let Some(prompt) = &prompt {
+            public["promptId"] = serde_json::json!(prompt.id);
+        }
         let background = if transaction {
             let exchange = window
                 .app_handle()
@@ -174,9 +238,18 @@ mod macos {
             })();
             let _ = sender.send(result);
         });
-        receiver
-            .await
-            .map_err(|_| "Native security dialog closed unexpectedly".to_string())?
+        if let Some(prompt) = prompt {
+            prompt
+                .wait(receiver, |id| {
+                    unsafe { qs_cancel_transaction_dialog(id) };
+                    Ok(())
+                })
+                .await
+        } else {
+            receiver
+                .await
+                .map_err(|_| "Native security dialog closed unexpectedly".to_string())?
+        }
     }
 
     pub async fn seed_dialog(
@@ -300,14 +373,16 @@ pub async fn transaction_password(
     window: &Window,
     context: &str,
     signing_timeout: SigningTimeout,
+    authority: &watch::Receiver<()>,
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<Option<(Zeroizing<String>, SigningTimeout)>, String> {
+    let prompt = Prompt::new(authority);
+    let choice = SIGNING_TIMEOUTS
+        .iter()
+        .position(|timeout| *timeout == signing_timeout)
+        .expect("Every signing timeout has a native option");
     #[cfg(target_os = "macos")]
     {
-        let choice = macos::SIGNING_TIMEOUTS
-            .iter()
-            .position(|timeout| *timeout == signing_timeout)
-            .expect("Every signing timeout has a native option");
         match macos::dialog(
             window,
             serde_json::json!({
@@ -317,6 +392,7 @@ pub async fn transaction_password(
                 "transaction": true,
                 "signingTimeoutIndex": choice,
             }),
+            Some(prompt),
             check,
         )
         .await?
@@ -331,10 +407,27 @@ pub async fn transaction_password(
             macos::DialogResult::Cancelled => Ok(None),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let _ = (window, context, signing_timeout, check);
-        Err("Native security dialogs are only available on macOS".into())
+        match transaction_cards::show(
+            window,
+            prompt,
+            transaction_cards::Card::Password {
+                profile: context.replace('\0', "�"),
+                choice,
+            },
+            check,
+        )
+        .await?
+        {
+            transaction_cards::Answer::Password(password, choice) => {
+                Ok(Some((password, SIGNING_TIMEOUTS[choice])))
+            }
+            transaction_cards::Answer::Cancelled => Ok(None),
+            transaction_cards::Answer::Approved => {
+                Err("Native password entry returned no password".into())
+            }
+        }
     }
 }
 
@@ -354,6 +447,7 @@ pub async fn recovery_password(
                 "password": true,
                 "recovery": true,
             }),
+            None,
             check,
         )
         .await?
@@ -377,8 +471,10 @@ pub async fn recovery_password(
 pub async fn approve(
     window: &Window,
     summary: &transaction::Summary,
+    authority: &watch::Receiver<()>,
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<bool, String> {
+    let prompt = Prompt::new(authority);
     #[cfg(target_os = "macos")]
     {
         match macos::dialog(
@@ -392,6 +488,7 @@ pub async fn approve(
                 "password": false,
                 "fields": summary.fields,
             }),
+            Some(prompt),
             check,
         )
         .await
@@ -404,10 +501,16 @@ pub async fn approve(
             Err(error) => Err(error),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let _ = (window, summary, check);
-        Err("Native security dialogs are only available on macOS".into())
+        let card = transaction_cards::Card::Review(presentation::Review::from_summary(summary)?);
+        match transaction_cards::show(window, prompt, card, check).await? {
+            transaction_cards::Answer::Approved => Ok(true),
+            transaction_cards::Answer::Cancelled => Ok(false),
+            transaction_cards::Answer::Password(..) => {
+                Err("Unexpected password in transaction review".into())
+            }
+        }
     }
 }
 
@@ -448,6 +551,7 @@ pub async fn confirm_account_removal(
                     {"label": "What happens", "value": warning},
                 ],
             }),
+            None,
             check,
         )
         .await?
@@ -506,6 +610,7 @@ pub async fn confirm_wallet_removal(
                 "password": false,
                 "fields": fields,
             }),
+            None,
             check,
         )
         .await?

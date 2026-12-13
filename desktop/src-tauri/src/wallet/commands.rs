@@ -29,7 +29,7 @@ pub async fn wallet_open(
         w.page = page;
         emit(&app, &w);
     }
-    show(&app, false, None).await
+    show(&app).await
 }
 #[tauri::command]
 pub async fn wallet_close(
@@ -39,14 +39,17 @@ pub async fn wallet_close(
     return_home: Option<bool>,
 ) -> Result<(), String> {
     wallet_only(&window)?;
-    native_ui::cancel_dialogs();
-    if let Ok(mut w) = state.wallet() {
+    let prompt = if let Ok(mut w) = state.wallet() {
+        let prompt = native_ui::transaction_prompt();
         w.signer_generation += 1;
         w.pending_import = None;
         w.cancel("Signing cancelled");
         emit(&app, &w);
-    }
-    hide(&app).await?;
+        prompt
+    } else {
+        0
+    };
+    hide(&app, prompt).await?;
     if return_home == Some(true) {
         if let Some(exchange) = app.get_webview("main") {
             exchange
@@ -66,6 +69,8 @@ pub fn wallet_disconnect(
     let mut w = state.wallet()?;
     w.disconnect();
     emit(&app, &w);
+    drop(w);
+    native_ui::cancel_dialogs();
     Ok(())
 }
 #[tauri::command]
@@ -75,18 +80,11 @@ pub async fn wallet_cancel_sign(
     state: State<'_, WalletState>,
 ) -> Result<(), String> {
     authorized(window.label(), &["main"])?;
-    let request_id = {
-        let mut w = state.wallet()?;
-        // Cancellation also invalidates a request still awaiting host presentation.
-        w.signer_generation += 1;
-        let Some(pending) = &w.pending else {
-            return Ok(());
-        };
-        let request_id = pending.summary.id.clone();
-        native_ui::cancel_dialogs();
-        request_id
-    };
-    finish_signing_request(&app, &state, &request_id, Ok(None), None).await
+    let mut w = state.wallet()?;
+    w.signer_generation += 1;
+    w.reject();
+    emit(&app, &w);
+    Ok(())
 }
 #[derive(Serialize, zeroize::ZeroizeOnDrop)]
 pub struct SeedPreview {
@@ -355,7 +353,10 @@ pub fn wallet_lock(
     let mut w = state.wallet()?;
     w.lock_wallet(wallet_id)?;
     emit(&app, &w);
-    Ok(w.status())
+    let status = w.status();
+    drop(w);
+    native_ui::cancel_dialogs();
+    Ok(status)
 }
 #[tauri::command]
 pub async fn wallet_remove_wallet(
@@ -519,143 +520,103 @@ pub async fn wallet_unlock(
 ) -> Result<Status, String> {
     wallet_only(&window)?;
     let password = Zeroizing::new(password);
-    let interaction = native_ui::interaction()?;
-    let request = {
-        let w = state.wallet()?;
-        w.active_profile(&wallet_id)?;
-        if let Some(pending) = &w.pending {
-            let generation = pending.unlock_generation()?;
-            w.request(&pending.summary.id, generation)?;
-            if Some(&wallet_id) != pending.active.0.as_ref() || native_ui::AVAILABLE {
-                return Err("Unlock signing for the selected wallet's profile".into());
-            }
-            Some((
-                pending.summary.id.clone(),
-                generation,
-                pending.active.clone(),
-            ))
-        } else {
-            None
-        }
-    };
-    let (status, _) = unlock_wallet(
-        &window,
-        &app,
-        &state,
-        Some(password),
-        Some(wallet_id),
-        request.as_ref().map(|(id, _, _)| id.as_str()),
-        false,
-        signing_timeout,
-    )
-    .await?
-    .ok_or("Operation cancelled")?;
-    if let Some((request_id, generation, active)) = request {
-        let completion = state
-            .wallet()?
-            .finish_request_unlock(&request_id, generation, &active);
-        let phase = match completion {
-            Ok(phase) => phase,
-            Err(error) => {
-                return finish_signing_request(
-                    &app,
-                    &state,
-                    &request_id,
-                    Err(error),
-                    Some(interaction),
-                )
-                .await
-                .map(|()| status);
-            }
-        };
-        if phase == PendingPhase::Review {
-            let result = prepare_request_review(&state, &request_id, generation + 1).await;
-            if let Err(error) = result {
-                return finish_signing_request(
-                    &app,
-                    &state,
-                    &request_id,
-                    Err(error),
-                    Some(interaction),
-                )
-                .await
-                .map(|()| status);
-            }
-            let w = state.wallet()?;
-            emit(&app, &w);
-        } else {
-            sign_approved_request(&app, &state, &request_id, interaction).await?;
-            return Ok(state.wallet()?.status());
-        }
-    }
-    Ok(status)
+    let _interaction = native_ui::interaction()?;
+    authenticate_for_management(&app, &state, &wallet_id, password, signing_timeout)
+        .await
+        .map(|(status, _)| status)
 }
 
-/// Authenticate a wallet without holding the wallet lock during native input or derivation.
-async fn unlock_wallet(
+async fn authenticate_for_management(
+    app: &AppHandle,
+    state: &WalletState,
+    wallet_id: &str,
+    password: Zeroizing<String>,
+    signing_timeout: Option<SigningTimeout>,
+) -> Result<(Status, u64), String> {
+    let (unlock, generation, active) = {
+        let mut w = state.wallet()?;
+        w.active_profile(wallet_id)?;
+        let active = w.active_selection();
+        w.check_settings_unlock(w.signer_generation, &active)?;
+        let unlock = w.begin_wallet_unlock(wallet_id);
+        emit(app, &w);
+        (unlock?, w.signer_generation, active)
+    };
+    let authenticated = password_work(move || unlock.unlock(&password)).await?;
+    let mut w = state.wallet()?;
+    w.check_settings_unlock(generation, &active)?;
+    let result = w.finish_wallet_unlock(
+        wallet_id,
+        authenticated,
+        false,
+        signing_timeout.map(UnlockTimeout::Profile),
+    );
+    emit(app, &w);
+    result?;
+    Ok((w.status(), w.signer_generation))
+}
+
+/// Authenticate only the request and phase that opened the native password card.
+async fn unlock_for_signing(
     window: &Webview,
     app: &AppHandle,
     state: &WalletState,
-    provided: Option<Zeroizing<String>>,
-    wallet_id: Option<String>,
-    request_id: Option<&str>,
-    transaction: bool,
-    signing_timeout: Option<SigningTimeout>,
-) -> Result<Option<(Status, u64)>, String> {
-    let (wallet_id, generation, active, context, unlock, current_timeout) = {
+    request_id: &str,
+    generation: u64,
+    phase: PendingPhase,
+    authority: &watch::Receiver<()>,
+) -> Result<bool, String> {
+    let (wallet_id, active, context, unlock, timeout) = {
         let mut w = state.wallet()?;
-        let wallet_id = w.selected_wallet(wallet_id)?;
-        let name = w.wallet_info(&wallet_id)?.name.clone();
+        w.check_request_unlock(request_id, generation, phase)?;
+        let wallet_id = w.session()?.to_owned();
+        let context = w.wallet_info(&wallet_id)?.name.clone();
         let unlock = w.begin_wallet_unlock(&wallet_id);
         emit(app, &w);
         let unlock = unlock?;
-        let active = w.active_selection();
-        w.check_unlock_context(w.signer_generation, &active, request_id)?;
+        w.check_request_unlock(request_id, generation, phase)?;
         (
             wallet_id,
-            w.signer_generation,
-            active,
-            name,
+            w.active_selection(),
+            context,
             unlock,
             w.signing_timeout,
         )
     };
-    let (password, timeout) = if transaction {
-        let check_app = app.clone();
-        let check_active = active.clone();
-        let check_request = request_id.map(str::to_owned);
-        let entered = native_ui::transaction_password(
-            &window.window(),
-            &context,
-            current_timeout,
-            move || {
-                check_app
-                    .state::<WalletState>()
-                    .wallet()?
-                    .check_unlock_context(generation, &check_active, check_request.as_deref())
-            },
-        )
-        .await?;
-        let Some((password, timeout)) = entered else {
-            return Ok(None);
-        };
-        (password, Some(UnlockTimeout::NativeTransaction(timeout)))
-    } else {
-        (
-            provided.ok_or("Profile password is required")?,
-            signing_timeout.map(UnlockTimeout::Profile),
-        )
+    let check_app = app.clone();
+    let check_request = request_id.to_owned();
+    let entered = native_ui::transaction_password(
+        &window.window(),
+        &context,
+        timeout,
+        authority,
+        move || {
+            check_app
+                .state::<WalletState>()
+                .wallet()?
+                .check_request_unlock(&check_request, generation, phase)
+        },
+    )
+    .await?;
+    let Some((password, timeout)) = entered else {
+        return Ok(false);
     };
     state
         .wallet()?
-        .check_unlock_context(generation, &active, request_id)?;
+        .check_request_unlock(request_id, generation, phase)?;
     let authenticated = password_work(move || unlock.unlock(&password)).await?;
     let mut w = state.wallet()?;
-    w.check_unlock_context(generation, &active, request_id)?;
-    let result = w.finish_wallet_unlock(&wallet_id, authenticated, false, timeout);
+    w.check_request_unlock(request_id, generation, phase)?;
+    let result = w.finish_wallet_unlock(
+        &wallet_id,
+        authenticated,
+        false,
+        Some(UnlockTimeout::NativeTransaction(timeout)),
+    );
     emit(app, &w);
     result?;
-    Ok(Some((w.status(), w.signer_generation)))
+    w.finish_request_unlock(request_id, generation, &active)?;
+    Ok(true)
 }
 #[tauri::command]
 pub async fn wallet_change_password(
@@ -721,11 +682,13 @@ pub fn wallet_select_account(
     let mut w = state.wallet()?;
     w.select_account(&wallet_id, &identity)?;
     emit(&app, &w);
-    Ok(w.status())
+    let status = w.status();
+    drop(w);
+    native_ui::cancel_dialogs();
+    Ok(status)
 }
 // Return the generation that authorized this edit.
 async fn unlock_for_edit(
-    window: &Webview,
     app: &AppHandle,
     state: &WalletState,
     wallet_id: &str,
@@ -743,18 +706,9 @@ async fn unlock_for_edit(
             return Ok(w.signer_generation);
         }
     }
-    let (_, generation) = unlock_wallet(
-        window,
-        app,
-        state,
-        password,
-        Some(wallet_id.into()),
-        None,
-        false,
-        None,
-    )
-    .await?
-    .ok_or("Operation cancelled")?;
+    let password = password.ok_or("Profile password is required")?;
+    let (_, generation) =
+        authenticate_for_management(app, state, wallet_id, password, None).await?;
     Ok(generation)
 }
 
@@ -774,7 +728,7 @@ pub async fn wallet_create_account(
     let seed = resolve_seed(seed, seed_phrase)?;
     let _interaction = native_ui::interaction()?;
     ensure_name(&name)?;
-    let generation = unlock_for_edit(&window, &app, &state, &wallet_id, password).await?;
+    let generation = unlock_for_edit(&app, &state, &wallet_id, password).await?;
     let mut w = state.wallet()?;
     w.check_signer_generation(generation)?;
     let result = w.add_seed(wallet_id, seed, name);
@@ -796,7 +750,7 @@ pub async fn wallet_rename_account(
     wallet_only(&window)?;
     let _interaction = native_ui::interaction()?;
     ensure_name(&name)?;
-    let generation = unlock_for_edit(&window, &app, &state, &wallet_id, password).await?;
+    let generation = unlock_for_edit(&app, &state, &wallet_id, password).await?;
     let mut w = state.wallet()?;
     w.check_signer_generation(generation)?;
     let result = w.rename_account(&wallet_id, &identity, name);
@@ -1012,85 +966,119 @@ pub async fn wallet_sign(
     let summary = transaction::decode(&bytes, id())?;
     transaction::check_schedule(summary.tick, tick_offset)?;
     let request_id = summary.id.clone();
-    let interaction = if native_ui::AVAILABLE {
-        Some(native_ui::interaction()?)
-    } else {
-        None
-    };
-    let (sender, receiver) = oneshot::channel();
-    let (generation, active, needs_unlock) = {
+    let interaction = native_ui::interaction()?;
+    let (sender, mut response) = oneshot::channel();
+    let (prompt_authority, authority) = watch::channel(());
+    let (generation, phase) = {
         let mut w = state.wallet()?;
         w.check_sign_request(&summary)?;
         let generation = w.signer_generation;
-        let active = w.active_selection();
-        let needs_unlock = !w.signer_is_live();
+        let phase = if w.signer_is_live() {
+            PendingPhase::Review
+        } else {
+            PendingPhase::UnlockForReview(generation)
+        };
         w.pending = Some(Pending {
             bytes,
             summary,
             escrow: None,
             tick_offset,
-            active: active.clone(),
-            phase: if needs_unlock {
-                PendingPhase::UnlockForReview(generation)
-            } else {
-                PendingPhase::Review
-            },
+            active: w.active_selection(),
+            phase,
             response: sender,
+            _prompt_authority: prompt_authority,
         });
-        (generation, active, needs_unlock)
+        (generation, phase)
     };
-    let result = async {
-        let mut review_generation = generation;
-        if native_ui::AVAILABLE && needs_unlock {
-            if unlock_wallet(
+    let outcome = async {
+        let mut generation = generation;
+        if phase != PendingPhase::Review {
+            if !unlock_for_signing(
                 &window,
                 &app,
                 &state,
-                None,
-                None,
-                Some(&request_id),
-                true,
-                None,
+                &request_id,
+                generation,
+                phase,
+                &authority,
             )
             .await?
-            .is_none()
             {
-                let mut w = state.wallet()?;
-                if w.pending
-                    .as_ref()
-                    .is_some_and(|p| p.summary.id == request_id)
-                {
-                    w.reject();
-                    emit(&app, &w);
-                }
-                return Ok(());
+                return Ok(None);
             }
-            state
+            generation += 1;
+        }
+        prepare_request_review(&state, &request_id, generation).await?;
+        let summary = state
+            .wallet()?
+            .review_for_confirmation(&request_id, generation)?
+            .summary
+            .clone();
+        let review_app = app.clone();
+        let review_id = request_id.clone();
+        if !native_ui::approve(&window.window(), &summary, &authority, move || {
+            review_app
+                .state::<WalletState>()
                 .wallet()?
-                .finish_request_unlock(&request_id, generation, &active)?;
-            review_generation += 1;
-        }
-        if native_ui::AVAILABLE || !needs_unlock {
-            prepare_request_review(&state, &request_id, review_generation).await?;
-        }
+                .review_for_confirmation(&review_id, generation)?;
+            Ok(())
+        })
+        .await?
         {
-            let w = state.wallet()?;
-            w.request(&request_id, review_generation)?;
+            return Ok(None);
+        }
+        let needs_unlock = {
+            let mut w = state.wallet()?;
+            let result = w.confirm_review(&request_id, generation);
             emit(&app, &w);
+            result?
+        };
+        if needs_unlock {
+            if !unlock_for_signing(
+                &window,
+                &app,
+                &state,
+                &request_id,
+                generation,
+                PendingPhase::Approved(generation),
+                &authority,
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+            generation += 1;
         }
-        if !native_ui::AVAILABLE {
-            show(&app, true, Some((request_id.clone(), review_generation))).await?;
-        }
-        if let Some(interaction) = interaction {
-            approve_request(&window, &app, &state, &request_id, interaction).await?;
-        }
-        Ok::<(), String>(())
+        check_signing_tick(&state, &request_id, generation)
+            .await
+            .map(|tick| Some((generation, tick)))
     }
     .await;
-    if let Err(error) = result {
-        let _ = finish_signing_request(&app, &state, &request_id, Err(error), None).await;
-    }
-    receiver.await.map_err(|_| "Signing cancelled")?
+    let mut w = state.wallet()?;
+    // Revocation may have settled this request while native input or a worker was active.
+    let outcome = if w
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.summary.id == request_id)
+    {
+        let outcome = outcome.and_then(|approved| {
+            approved
+                .map(|(generation, tick)| {
+                    w.sign_approved(&request_id, generation, tick)
+                        .map(|bytes| STANDARD.encode(bytes))
+                })
+                .transpose()
+        });
+        w.pending.take();
+        outcome
+    } else {
+        response
+            .try_recv()
+            .unwrap_or(Err("Signing request was cancelled".into()))
+    };
+    emit(&app, &w);
+    drop(interaction);
+    outcome
 }
 
 /// Resolve canonical Escrow terms before making this request available for review.
@@ -1126,185 +1114,29 @@ async fn prepare_request_review(
     state.wallet()?.review(request_id, generation)?;
     Ok(())
 }
-#[tauri::command]
-pub async fn wallet_approve(
-    window: Webview,
-    app: AppHandle,
-    state: State<'_, WalletState>,
-    request_id: String,
-) -> Result<(), String> {
-    wallet_only(&window)?;
-    let interaction = native_ui::interaction()?;
-    approve_request(&window, &app, &state, &request_id, interaction).await
-}
-
-/// Native confirmation authorizes only the immutable request held by this process.
-async fn approve_request(
-    window: &Webview,
-    app: &AppHandle,
+/// Refresh live evidence after explicit confirmation.
+async fn check_signing_tick(
     state: &WalletState,
     request_id: &str,
-    interaction: native_ui::Guard,
-) -> Result<(), String> {
-    let (summary, generation, active) = {
+    generation: u64,
+) -> Result<u32, String> {
+    let (summary, escrow_review) = {
         let w = state.wallet()?;
-        let generation = w.signer_generation;
-        let pending = w.review(request_id, generation)?;
-        if pending.phase != PendingPhase::Review {
-            return Err("Transaction was already confirmed".into());
-        }
-        (pending.summary.clone(), generation, pending.active.clone())
+        let pending = w.approval(request_id, generation)?;
+        (pending.summary.clone(), pending.escrow.clone())
     };
-    let review_app = app.clone();
-    let review_id = request_id.to_owned();
-    if native_ui::AVAILABLE
-        && !native_ui::approve(&window.window(), &summary, move || {
-            review_app
-                .state::<WalletState>()
-                .wallet()?
-                .review(&review_id, generation)?;
-            Ok(())
-        })
-        .await?
-    {
-        let mut w = state.wallet()?;
-        if w.pending
-            .as_ref()
-            .is_some_and(|p| p.summary.id == request_id)
-        {
-            w.reject();
-            emit(app, &w);
+    if let Some(review) = &escrow_review {
+        let current =
+            escrow::fetch(&summary.source, review.deal_index(), summary.procedure).await?;
+        current.check_amount(summary.amount.parse().unwrap())?;
+        if &current != review {
+            return Err("Escrow deal terms changed; create a new transaction review".into());
         }
-        return Ok(());
     }
-    let needs_unlock = {
-        let mut w = state.wallet()?;
-        w.review(request_id, generation)?;
-        w.pending.as_mut().unwrap().phase = PendingPhase::Approved(generation);
-        let needs_unlock = !w.signer_is_live();
-        emit(app, &w);
-        needs_unlock
-    };
-    if needs_unlock {
-        if !native_ui::AVAILABLE {
-            // The restricted wallet now asks for this approved request's password.
-            return Ok(());
-        }
-        if unlock_wallet(window, app, state, None, None, Some(request_id), true, None)
-            .await?
-            .is_none()
-        {
-            let mut w = state.wallet()?;
-            if w.pending
-                .as_ref()
-                .is_some_and(|p| p.summary.id == request_id)
-            {
-                w.reject();
-                emit(app, &w);
-            }
-            return Ok(());
-        }
-        state
-            .wallet()?
-            .finish_request_unlock(request_id, generation, &active)?;
+    let (mut tick, epoch) = fresh_tick().await?;
+    check_ipo(&summary, epoch).await?;
+    if summary.kind == transaction::Kind::IpoBid {
+        (tick, _) = fresh_tick().await?;
     }
-    sign_approved_request(app, state, request_id, interaction).await
-}
-
-/// Refresh live evidence, choose a draft's tick and sign only after explicit confirmation.
-async fn sign_approved_request(
-    app: &AppHandle,
-    state: &WalletState,
-    request_id: &str,
-    interaction: native_ui::Guard,
-) -> Result<(), String> {
-    let result = async {
-        let (summary, escrow_review, generation) = {
-            let w = state.wallet()?;
-            let pending = w.pending.as_ref().ok_or("Signing request was cancelled")?;
-            let generation = pending.approved_generation()?;
-            let pending = w.approval(request_id, generation)?;
-            (pending.summary.clone(), pending.escrow.clone(), generation)
-        };
-        if let Some(review) = &escrow_review {
-            let current =
-                escrow::fetch(&summary.source, review.deal_index(), summary.procedure).await?;
-            current.check_amount(summary.amount.parse().unwrap())?;
-            if &current != review {
-                return Err("Escrow deal terms changed; create a new transaction review".into());
-            }
-        }
-        let (mut tick, epoch) = fresh_tick().await?;
-        check_ipo(&summary, epoch).await?;
-        if summary.kind == transaction::Kind::IpoBid {
-            (tick, _) = fresh_tick().await?;
-        }
-        let signed = {
-            let mut w = state.wallet()?;
-            STANDARD.encode(w.sign_approved(request_id, generation, tick)?)
-        };
-        Ok(Some(signed))
-    }
-    .await;
-    finish_signing_request(app, state, request_id, result, Some(interaction)).await
-}
-#[tauri::command]
-pub async fn wallet_reject(
-    window: Webview,
-    app: AppHandle,
-    state: State<'_, WalletState>,
-    request_id: String,
-) -> Result<(), String> {
-    wallet_only(&window)?;
-    {
-        let mut w = state.wallet()?;
-        if !w
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.summary.id == request_id)
-        {
-            return Err("Signing request no longer exists".into());
-        }
-        w.signer_generation += 1;
-        native_ui::cancel_dialogs();
-    }
-    finish_signing_request(&app, &state, &request_id, Ok(None), None).await
-}
-
-/// Revoke this request before yielding, then dismiss its view before publishing completion.
-async fn finish_signing_request(
-    app: &AppHandle,
-    state: &WalletState,
-    request_id: &str,
-    outcome: Result<Option<String>, String>,
-    interaction: Option<native_ui::Guard>,
-) -> Result<(), String> {
-    let (response, generation) = {
-        let mut w = state.wallet()?;
-        if !w
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.summary.id == request_id)
-        {
-            return outcome.map(|_| ());
-        }
-        let pending = w.pending.take().unwrap();
-        (pending.response, w.signer_generation)
-    };
-    let dismissal = if native_ui::AVAILABLE {
-        complete_transaction_dismissal(app, generation, || Ok(()))
-    } else {
-        crate::wallet_host::dismiss_transaction(app, generation).await
-    };
-    let outcome = match (outcome, dismissal) {
-        (Err(error), Err(dismissal)) => {
-            Err(format!("{error}. Could not close the wallet: {dismissal}"))
-        }
-        (_, Err(error)) => Err(error),
-        (outcome, Ok(_)) => outcome,
-    };
-    let error = outcome.as_ref().err().cloned();
-    drop(interaction);
-    let _ = response.send(outcome);
-    error.map_or(Ok(()), Err)
+    Ok(tick)
 }

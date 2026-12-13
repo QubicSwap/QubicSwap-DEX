@@ -27,7 +27,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Serialize)]
@@ -62,7 +62,6 @@ pub struct WalletImportResult {
 #[serde(rename_all = "camelCase")]
 pub struct Screen {
     page: String,
-    request: Option<Summary>,
     status: Status,
 }
 struct PendingImport {
@@ -78,6 +77,7 @@ struct Pending {
     active: (Option<String>, Option<String>),
     phase: PendingPhase,
     response: oneshot::Sender<Result<Option<String>, String>>,
+    _prompt_authority: watch::Sender<()>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingPhase {
@@ -349,19 +349,7 @@ impl Wallet {
     }
     fn screen(&self) -> Screen {
         Screen {
-            page: if self.pending.as_ref().is_some_and(|pending| {
-                !pending.review_ready()
-                    || matches!(pending.phase, PendingPhase::UnlockForReview(_))
-                    || (matches!(pending.phase, PendingPhase::Approved(_))
-                        && !self.signer_is_live())
-            }) {
-                "unlock".into()
-            } else if self.pending.is_some() {
-                "approve".into()
-            } else {
-                self.page.clone()
-            },
-            request: self.pending.as_ref().map(|p| p.summary.clone()),
+            page: self.page.clone(),
             status: self.status(),
         }
     }
@@ -414,7 +402,7 @@ impl Wallet {
         }
         Ok(())
     }
-    /// Opening the host may yield; the request must still match the connected account afterward.
+    /// A signing request must come from the connected account and its current file.
     fn check_sign_request(&self, summary: &transaction::Summary) -> Result<(), String> {
         self.session()?;
         if self.pending.is_some() {
@@ -430,34 +418,31 @@ impl Wallet {
         self.check_wallet_file(&account.wallet_id)?;
         Ok(())
     }
-    fn can_dismiss_transaction(&self, generation: u64) -> bool {
-        self.signer_generation == generation && self.pending.is_none()
-    }
     fn signer_is_live(&self) -> bool {
         self.active_account()
             .and_then(|account| self.unlocked.get(&account.wallet_id))
             .is_some_and(|signer| signer.is_live(Instant::now()))
     }
-    /// Unlock completion applies only to the original session, selection and request.
-    fn check_unlock_context(
+    fn check_settings_unlock(
         &self,
         generation: u64,
         active: &(Option<String>, Option<String>),
-        request_id: Option<&str>,
     ) -> Result<(), String> {
         self.check_seed_context(generation, active)?;
-        if let Some(request_id) = request_id {
-            if !self.pending.as_ref().is_some_and(|p| {
-                p.summary.id == request_id
-                    && p.active == *active
-                    && match p.phase {
-                        PendingPhase::Review => true,
-                        PendingPhase::UnlockForReview(expected)
-                        | PendingPhase::Approved(expected) => expected == generation,
-                    }
-            }) {
-                return Err("Signing request was cancelled".into());
-            }
+        if self.pending.is_some() {
+            return Err("Finish the transaction review before unlocking in Settings".into());
+        }
+        Ok(())
+    }
+    fn check_request_unlock(
+        &self,
+        request_id: &str,
+        generation: u64,
+        phase: PendingPhase,
+    ) -> Result<(), String> {
+        let pending = self.request(request_id, generation)?;
+        if pending.phase != phase || pending.unlock_generation()? != generation {
+            return Err("Signing request was cancelled".into());
         }
         Ok(())
     }
@@ -487,6 +472,30 @@ impl Wallet {
         }
         Ok(pending)
     }
+    fn review_for_confirmation(
+        &self,
+        request_id: &str,
+        generation: u64,
+    ) -> Result<&Pending, String> {
+        let pending = self.review(request_id, generation)?;
+        if pending.phase != PendingPhase::Review {
+            return Err("Transaction was already confirmed".into());
+        }
+        Ok(pending)
+    }
+    fn confirm_review(&mut self, request_id: &str, generation: u64) -> Result<bool, String> {
+        let fixed_tick = self
+            .review_for_confirmation(request_id, generation)?
+            .tick_offset
+            .is_none();
+        let needs_unlock = !self.signer_is_live();
+        if needs_unlock && fixed_tick {
+            self.expire_signers(Instant::now());
+            return Err(SIGNER_IDLE_ERROR.into());
+        }
+        self.pending.as_mut().unwrap().phase = PendingPhase::Approved(generation);
+        Ok(needs_unlock)
+    }
     /// Signing additionally requires a live signer for the reviewed account.
     fn approval(&self, request_id: &str, generation: u64) -> Result<&Pending, String> {
         let pending = self.review(request_id, generation)?;
@@ -503,7 +512,7 @@ impl Wallet {
         tick: u32,
     ) -> Result<Vec<u8>, String> {
         let pending = self.approval(request_id, generation)?;
-        if pending.phase != PendingPhase::Approved(generation) {
+        if pending.approved_generation()? != generation {
             return Err("Confirm the transaction before signing".into());
         }
         let bytes = pending.signing_bytes(tick)?;
@@ -600,7 +609,6 @@ impl Wallet {
         data.active_identity = Some(identity.into());
         data.active_wallet_id = Some(wallet_id.into());
         self.save_data(data)?;
-        native_ui::cancel_dialogs();
         self.signer_generation += 1;
         self.cancel("Wallet changed");
         Ok(())
@@ -613,7 +621,6 @@ impl Wallet {
     }
     fn lock_wallet(&mut self, wallet_id: Option<String>) -> Result<(), String> {
         let wallet_id = self.selected_wallet(wallet_id)?;
-        native_ui::cancel_dialogs();
         self.signer_generation += 1;
         self.cancel("Wallet locked");
         self.unlocked.remove(&wallet_id);
@@ -788,13 +795,11 @@ impl Wallet {
         self.unlocked.retain(|_, signer| signer.is_live(now));
         let expired = count != self.unlocked.len();
         if cancels_request {
-            native_ui::cancel_dialogs();
             self.cancel(SIGNER_IDLE_ERROR);
         }
         expired
     }
     fn cancel_lock_operations(&mut self, reason: &str) {
-        native_ui::cancel_dialogs();
         self.signer_generation += 1;
         self.cancel(reason);
     }
@@ -821,32 +826,6 @@ fn emit(app: &AppHandle, wallet: &Wallet) {
     if let Some(w) = app.get_webview("wallet") {
         let _ = w.emit("wallet-screen-changed", wallet.screen());
     }
-}
-/// A queued wallet view may expose only the same still-current transaction request.
-pub(crate) fn check_transaction_presentation(
-    app: &AppHandle,
-    request_id: &str,
-    generation: u64,
-) -> Result<(), String> {
-    app.state::<WalletState>()
-        .wallet()?
-        .request(request_id, generation)?;
-    Ok(())
-}
-/// Publish dismissal only while no newer signing request owns the wallet view.
-pub(crate) fn complete_transaction_dismissal(
-    app: &AppHandle,
-    generation: u64,
-    dismiss: impl FnOnce() -> Result<(), String>,
-) -> Result<bool, String> {
-    let state = app.state::<WalletState>();
-    let w = state.wallet()?;
-    if !w.can_dismiss_transaction(generation) {
-        return Ok(false);
-    }
-    dismiss()?;
-    emit(app, &w);
-    Ok(true)
 }
 /// Installs process-lifetime locking before wallet commands become available.
 /// A startup failure disables the wallet; loss of an installed listener exits after erasing keys.
@@ -890,6 +869,7 @@ fn lock_for_os_event(app: &AppHandle, event: LockEvent) {
             let _ = w.emit("wallet-os-locked", ());
         }
     };
+    native_ui::cancel_dialogs();
 }
 pub fn window_closed(app: &AppHandle, label: &str) {
     {
@@ -898,7 +878,6 @@ pub fn window_closed(app: &AppHandle, label: &str) {
             if label == "main" {
                 w.disconnect();
             } else if label == "wallet" {
-                native_ui::cancel_dialogs();
                 w.signer_generation += 1;
                 w.pending_import = None;
                 w.cancel("Wallet window closed");
@@ -906,6 +885,7 @@ pub fn window_closed(app: &AppHandle, label: &str) {
             emit(app, &w);
         };
     }
+    native_ui::cancel_dialogs();
     if label == "main" {
         app.exit(0);
     }

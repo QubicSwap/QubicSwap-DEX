@@ -1,4 +1,17 @@
+#[path = "src/exchange_trust.rs"]
+mod exchange_trust;
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=QUBIC_EXCHANGE_FEED_URL");
+    println!("cargo:rerun-if-changed=src/exchange-trust.json");
+    println!("cargo:rerun-if-changed=src/exchange_trust.rs");
+    let local =
+        std::env::var("QUBIC_EXCHANGE_FEED_URL").is_ok_and(|url| url.starts_with("http://"));
+    if std::env::var("PROFILE").as_deref() == Ok("release") && !local {
+        exchange_trust::Trust::parse(include_bytes!("src/exchange-trust.json")).expect(
+            "Check exchange-trust.json or run ./setup-desktop-signing.swift before packaging",
+        );
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("native/security_dialog.m")
@@ -42,8 +55,6 @@ fn main() {
         "wallet_remove_account",
         "wallet_backup_seed",
         "wallet_save_backup_copy",
-        "wallet_approve",
-        "wallet_reject",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

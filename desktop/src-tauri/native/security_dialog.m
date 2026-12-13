@@ -209,6 +209,7 @@ static BOOL QSWithPasswordBytes(NSString *value, void (^action)(const uint8_t *,
 @property(nonatomic) int timeoutChoice;
 @property(nonatomic) int result;
 @property(nonatomic) BOOL cancelled;
+@property(nonatomic, strong) NSNumber *promptId;
 @property(nonatomic, weak) NSWindow *panel;
 @property(nonatomic, weak) QSNativeOverlay *overlay;
 - (void)accept:(id)sender;
@@ -219,8 +220,10 @@ static BOOL QSWithPasswordBytes(NSString *value, void (^action)(const uint8_t *,
 
 
 @implementation QSSecurityDialog
-+ (void)cancelActive:(id)sender {
-    if ([QSActiveNativeDialog isKindOfClass:self]) [QSActiveNativeDialog cancel:sender];
++ (void)cancelActive:(NSNumber *)promptId {
+    if (![QSActiveNativeDialog isKindOfClass:self]) return;
+    QSSecurityDialog *dialog = QSActiveNativeDialog;
+    if (dialog.promptId == promptId || [dialog.promptId isEqualToNumber:promptId]) [dialog cancel:nil];
 }
 - (void)accept:(id)sender {
     (void)sender;
@@ -301,10 +304,18 @@ static NSButton *QSButton(NSString *title, NSRect frame, id target, SEL action, 
     return button;
 }
 
-void qs_cancel_security_dialog(void) {
-    if (NSThread.isMainThread) [QSSecurityDialog cancelActive:nil];
-    else [QSSecurityDialog performSelectorOnMainThread:@selector(cancelActive:) withObject:nil waitUntilDone:NO
+static void QSCancelSecurityDialog(NSNumber *promptId) {
+    if (NSThread.isMainThread) [QSSecurityDialog cancelActive:promptId];
+    else [QSSecurityDialog performSelectorOnMainThread:@selector(cancelActive:) withObject:promptId waitUntilDone:NO
         modes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode, NSEventTrackingRunLoopMode]];
+}
+
+void qs_cancel_security_dialog(void) {
+    QSCancelSecurityDialog(nil);
+}
+
+void qs_cancel_transaction_dialog(uintptr_t promptId) {
+    QSCancelSecurityDialog(@(promptId));
 }
 
 @interface QSPasswordCell : NSSecureTextFieldCell
@@ -481,11 +492,12 @@ static CGFloat QSCardActions(NSButton *cancel, NSButton *confirm, CGFloat inset,
     self.context.frame = NSMakeRect(28, y, innerWidth, contextHeight);
     y += contextHeight + 20;
     CGFloat height = [self layoutContentAtY:y inset:28 width:innerWidth compact:innerWidth <= 450];
-    CGFloat visibleHeight = MIN(height, availableHeight);
-    CGFloat top = (self.bounds.size.height - visibleHeight) / 2;
     CGFloat documentHeight = [self layoutBelowCardAtHeight:height width:width];
-    CGFloat extension = MIN(documentHeight - height, MAX(0, self.bounds.size.height - top - visibleHeight - 24));
-    self.scroll.frame = NSMakeRect((self.bounds.size.width - width) / 2, top, width, visibleHeight + extension);
+    // Keep the card centered unless the timeout picker needs the space above it.
+    CGFloat visibleHeight = MIN(documentHeight, availableHeight);
+    CGFloat centered = (self.bounds.size.height - MIN(height, availableHeight)) / 2;
+    CGFloat top = MIN(centered, MAX(0, self.bounds.size.height - visibleHeight - 24));
+    self.scroll.frame = NSMakeRect((self.bounds.size.width - width) / 2, top, width, visibleHeight);
     self.canvas.frame = NSMakeRect(0, 0, width, documentHeight);
     self.body.frame = NSMakeRect(0, 0, width, height);
 }
@@ -1494,6 +1506,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
                 ![background isDescendantOf:parent.contentView])) return -1;
             BOOL password = [config[@"password"] boolValue];
             dialog.panel = parent;
+            dialog.promptId = config[@"promptId"];
             dialog.callback = callback;
             dialog.callbackContext = callbackContext;
             dialog.timeoutChoice = -1;

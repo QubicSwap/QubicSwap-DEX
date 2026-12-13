@@ -2,6 +2,8 @@
 mod chain_review;
 mod escrow;
 mod exchange_assets;
+mod exchange_signing;
+mod exchange_trust;
 mod input;
 mod keys;
 mod lifecycle;
@@ -38,14 +40,32 @@ fn main() {
                 },
             };
             app.manage(state);
-            let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+            let config = &app.config().app.windows[0];
+            let window = WebviewWindowBuilder::from_config(app, config)?
                 .general_autofill_enabled(false)
                 .initialization_script(include_str!("text-field-suggestions.js"))
                 .initialization_script(include_str!("context-menu.js"));
+            // Keep the Exchange and Wallet inside the desktop on small or scaled displays.
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            let window = if let Some(monitor) = app.primary_monitor()? {
+                let available = monitor
+                    .work_area()
+                    .size
+                    .to_logical::<f64>(monitor.scale_factor());
+                window.maximized(
+                    config.maximized
+                        || config.width >= available.width
+                        || config.height >= available.height,
+                )
+            } else {
+                window
+            };
             let window = if tauri::is_dev() {
                 window
             } else {
-                app.manage(exchange_assets::ExchangeAssets::new());
+                app.manage(exchange_assets::ExchangeAssets::new(
+                    app.path().app_data_dir().ok(),
+                ));
                 window
                     .on_navigation(exchange_assets::allows_navigation)
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -82,8 +102,6 @@ fn main() {
             wallet_remove_account,
             wallet_backup_seed,
             wallet_save_backup_copy,
-            wallet_approve,
-            wallet_reject
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

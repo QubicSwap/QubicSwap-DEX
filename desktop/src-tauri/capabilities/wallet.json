@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "wallet-capability",
-  "description": "Isolated native wallet management and transaction approval.",
+  "description": "Isolated native wallet management.",
   "webviews": [
     "wallet"
   ],
@@ -31,8 +31,6 @@
     "allow-wallet-remove-account",
     "allow-wallet-backup-seed",
     "allow-wallet-save-backup-copy",
-    "allow-wallet-approve",
-    "allow-wallet-reject",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

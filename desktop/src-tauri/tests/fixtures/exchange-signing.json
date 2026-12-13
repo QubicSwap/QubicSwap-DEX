@@ -1,0 +1,19 @@
+{
+  "trust": {
+    "authorization": {
+      "generation": 1797124757221,
+      "publicKey": "BL1VQYtPJCobF+Iu+JredtPPNyBBcfAPbxam9BN0VvH+RXWupBV5UyJ1VQt/VjFi5fM9bQAZ1Mx00ByTPYPi21Y=",
+      "signature": "kNBGzHhIwY0/fPBoXqHS3jRs1gI8yKCPEeKImvNkkvGWXwTc2fBZXzNnWhJqjRE0HqqVQ/UZM40VVF5C2SE9lA=="
+    },
+    "rootKey": "BGc5uB5yms5GQDYh2X1CQvKTNC11yL53ttftO5AAjja9YzeFgRWiBDglbj5IoLfsHuEbGRW1TAI5jn66QR4yaV0="
+  },
+  "proof": {
+    "authorization": {
+      "publicKey": "BFJapP9DhpeEwkwBQ6MeUUI713TMYyWj4ptQrMuQSrFSApcZSdqmOhUL7qmGSEL+Rgpi/Xfdk0Vs9cpmFYQ3PeI=",
+      "generation": 1797124758329,
+      "signature": "Uhvqtay2BRAuflM+mgHFxbhbpW6BqTfOh7d9zvJ2GCjEZXEAONTZ6XNvnyKiUWANFIirlIsM2zg8T/qQr+dxqg=="
+    },
+    "publishedAt": 1797124850642,
+    "signature": "qE3qnW46pX1L8HNL/IL7hE65d+UWhfMXslsXlIImnF/YAFwSr5vtUvBul080Zrwci9f5JcZfBOLeyWib729nSg=="
+  }
+}

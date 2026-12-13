@@ -1,0 +1,59 @@
+//! Native transaction cards. Only a public description crosses to the UI thread.
+
+mod layout;
+#[cfg(target_os = "linux")]
+#[path = "transaction_cards/linux.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "transaction_cards/windows.rs"]
+mod platform;
+
+use super::{presentation::Review, Prompt};
+use tauri::{Manager, Window};
+use tokio::sync::oneshot;
+use zeroize::Zeroizing;
+
+pub(super) use platform::cancel;
+
+pub(super) enum Card {
+    Password { profile: String, choice: usize },
+    Review(Review),
+}
+
+pub(super) enum Answer {
+    Password(Zeroizing<String>, usize),
+    Approved,
+    Cancelled,
+}
+
+type Completion = oneshot::Sender<Result<Answer, String>>;
+
+pub(super) async fn show(
+    window: &Window,
+    prompt: Prompt<'_>,
+    card: Card,
+    check: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<Answer, String> {
+    let app = window.app_handle();
+    let exchange = app
+        .get_webview("main")
+        .ok_or("Exchange view is unavailable")?;
+    let host = window.clone();
+    let id = prompt.id;
+    let (sender, receiver) = oneshot::channel();
+    exchange
+        .with_webview(move |view| {
+            if let Err(error) = check() {
+                let _ = sender.send(Err(error));
+                return;
+            }
+            platform::show(id, &host, view, card, sender);
+        })
+        .map_err(|error| error.to_string())?;
+    prompt
+        .wait(receiver, |id| {
+            app.run_on_main_thread(move || cancel(id))
+                .map_err(|error| error.to_string())
+        })
+        .await
+}

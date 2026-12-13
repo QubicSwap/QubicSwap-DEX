@@ -1,0 +1,587 @@
+//! Geometry and colors follow the AppKit cards in logical pixels.
+
+use super::Card;
+use crate::native_ui::presentation::Side;
+
+pub const TIMEOUTS: [&str; 6] = [
+    "Each transaction",
+    "2 minutes",
+    "5 minutes",
+    "30 minutes",
+    "24 hours",
+    "Until sign-out",
+];
+const SHORT_TIMEOUTS: [&str; 6] = ["Each transaction", "2m", "5m", "30m", "24h", "Sign-out"];
+#[cfg(target_os = "windows")]
+const HELP: &str =
+    "Until sign-out disables the inactivity timer. Screen lock and sleep still lock signing.";
+#[cfg(target_os = "linux")]
+const HELP: &str = "Until sign-out disables the inactivity timer. Sleep locks signing. Screen lock only locks signing if your desktop reports it to logind.";
+pub const WHITE: u32 = 0xf8f9fa;
+pub const ACCENT: u32 = 0x36bed5;
+pub const BUY: u32 = 0x28a745;
+pub const SELL: u32 = 0xff6b6b;
+pub const PASSWORD_BG: u32 = 0x101820;
+pub const REVIEW_BG: u32 = 0x1f2429;
+pub const PICKER_BG: u32 = 0x131b22;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self {
+            x,
+            y,
+            w: w.max(1),
+            h: h.max(1),
+        }
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Password,
+    Close,
+    Cancel,
+    Confirm,
+    Clock,
+    Timeout(usize),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Font {
+    pub size: i32,
+    pub bold: bool,
+}
+
+impl Font {
+    pub fn new(size: i32, bold: bool) -> Self {
+        Self { size, bold }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Align {
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Close,
+    Clock,
+    Locked,
+    NoLock,
+    Arrow,
+}
+
+pub struct Item {
+    pub control: Option<Control>,
+    pub title: String,
+    pub font: Font,
+    pub color: u32,
+    pub fill: Option<u32>,
+    pub border: Option<u32>,
+    pub radius: i32,
+    pub rect: Rect,
+    pub align: Align,
+    pub caption: Option<String>,
+    pub icon: Option<Icon>,
+}
+
+pub struct Layout {
+    pub viewport: Rect,
+    pub card: Rect,
+    pub picker: Option<Rect>,
+    pub picker_anchor: i32,
+    pub content_height: i32,
+    pub items: Vec<Item>,
+}
+
+pub fn shift_focus(
+    card: &Card,
+    current: Option<Control>,
+    backwards: bool,
+    picker: bool,
+) -> Control {
+    use Control::*;
+    let mut controls = match card {
+        Card::Password { .. } => vec![Password, Cancel, Confirm],
+        Card::Review(_) => vec![Close, Cancel, Confirm],
+    };
+    if picker {
+        controls.extend((0..TIMEOUTS.len()).map(Timeout));
+    }
+    let step = if backwards { controls.len() - 1 } else { 1 };
+    let index = controls
+        .iter()
+        .position(|control| Some(*control) == current)
+        .map_or(if backwards { controls.len() - 1 } else { 0 }, |index| {
+            (index + step) % controls.len()
+        });
+    controls[index]
+}
+
+impl Card {
+    pub fn initial_focus(&self) -> Control {
+        match self {
+            Self::Password { .. } => Control::Password,
+            Self::Review(_) => Control::Cancel,
+        }
+    }
+
+    pub fn background(&self) -> u32 {
+        match self {
+            Self::Password { .. } => PASSWORD_BG,
+            Self::Review(_) => REVIEW_BG,
+        }
+    }
+
+    pub fn scrim(&self) -> (u32, u8) {
+        match self {
+            Self::Password { .. } => (0x000000, 153),
+            Self::Review(_) => (0x080e18, 189),
+        }
+    }
+}
+
+struct Items<'a> {
+    items: Vec<Item>,
+    measure: &'a dyn Fn(&str, Font, i32) -> (i32, i32),
+}
+
+impl Items<'_> {
+    fn text(&mut self, title: &str, size: i32, bold: bool, color: u32, align: Align, rect: Rect) {
+        self.items.push(Item {
+            control: None,
+            title: title.into(),
+            font: Font::new(size, bold),
+            color,
+            fill: None,
+            border: None,
+            radius: 0,
+            rect,
+            align,
+            caption: None,
+            icon: None,
+        });
+    }
+
+    fn button(&mut self, control: Control, title: &str, rect: Rect) -> &mut Item {
+        self.text(title, 14, true, WHITE, Align::Center, rect);
+        let item = self.items.last_mut().unwrap();
+        item.control = Some(control);
+        item
+    }
+
+    fn label(&mut self, title: &str, font: Font, color: u32, x: i32, y: i32, w: i32) -> i32 {
+        let height = (self.measure)(title, font, w).1;
+        self.text(
+            title,
+            font.size,
+            font.bold,
+            color,
+            Align::Left,
+            Rect::new(x, y, w, height),
+        );
+        height
+    }
+
+    fn line(&mut self, x: i32, y: i32, width: i32) {
+        self.text("", 1, false, WHITE, Align::Left, Rect::new(x, y, width, 1));
+        self.items.last_mut().unwrap().fill = Some(0x3a3e43);
+    }
+}
+
+pub fn arrange(
+    card: &Card,
+    width: i32,
+    height: i32,
+    choice: usize,
+    picker_open: bool,
+    measure: impl Fn(&str, Font, i32) -> (i32, i32),
+) -> Layout {
+    use Control::*;
+    let mut out = Items {
+        items: Vec::new(),
+        measure: &measure,
+    };
+    let mut picker = None;
+    let mut picker_anchor = 0;
+    let compact = width < 640;
+    let (card_width, card_height) = match card {
+        Card::Password { profile, .. } => {
+            let w = 500.min(width - 48).max(1);
+            let inset = 28.min(w / 5);
+            let inner = w - 2 * inset;
+            let title = out.label(
+                "Unlock wallet",
+                Font::new(24, true),
+                WHITE,
+                inset,
+                28,
+                inner,
+            );
+            let y = 28 + title.max(30) + 8;
+            let context = out.label(profile, Font::new(15, true), 0xa6b9ce, inset, y, inner);
+            let y = y + context.max(24) + 20;
+            out.text(
+                "Password",
+                13,
+                false,
+                0xcbd1d5,
+                Align::Left,
+                Rect::new(inset, y, inner, 18),
+            );
+            let edit = out.button(Password, "", Rect::new(inset, y + 27, inner, 48));
+            edit.font = Font::new(14, false);
+            edit.fill = Some(0x111b24);
+            edit.border = Some(0x364858);
+            edit.radius = 10;
+            let y = y + 95;
+            let cancel = out.button(Cancel, "Cancel", Rect::new(inset - 4, y, 88.min(inner), 48));
+            cancel.font = Font::new(15, false);
+            cancel.color = 0x98a9b7;
+            let mut confirm = if inner < 260 {
+                Rect::new(inset, y + 56, inner, 48)
+            } else {
+                Rect::new(inset + 104, y, inner - 104, 48)
+            };
+            let clock_text = SHORT_TIMEOUTS[choice];
+            let clock_width = (measure(clock_text, Font::new(15, false), 0).0 + 32)
+                .max(68)
+                .min(inner);
+            let remaining = confirm.w - 22 - clock_width;
+            let inline = inner >= 260 && remaining >= 138;
+            let clock = Rect::new(
+                inset + inner - clock_width,
+                if inline {
+                    confirm.y
+                } else {
+                    confirm.bottom() + 6
+                },
+                clock_width,
+                if inline { 48 } else { 42 },
+            );
+            if inline {
+                confirm.w = remaining;
+            }
+            let button = out.button(Confirm, "Continue", confirm);
+            button.fill = Some(ACCENT);
+            button.color = 0x062b36;
+            button.radius = 10;
+            button.align = Align::Left;
+            button.icon = Some(Icon::Arrow);
+            let button = out.button(Clock, clock_text, clock);
+            button.font = Font::new(15, false);
+            button.color = 0xadb5bd;
+            button.icon = Some(Icon::Clock);
+            let card_height = clock.bottom() + 28;
+            if picker_open {
+                let pw = (w - 16).clamp(1, 408);
+                let px = (w - pw - 8).max(0);
+                let py = clock.bottom() + 8;
+                picker_anchor =
+                    (clock.x + clock.w / 2 - px).clamp(12.min(pw / 2), (pw - 12).max(pw / 2));
+                let pad = 16.min(pw / 5);
+                let heading = out.label(
+                    "Lock the wallet after",
+                    Font::new(16, true),
+                    WHITE,
+                    px + pad,
+                    py + 25,
+                    pw - pad * 2,
+                );
+                let columns = if pw >= 380 {
+                    6
+                } else if pw >= 260 {
+                    3
+                } else if pw >= 180 {
+                    2
+                } else {
+                    1
+                };
+                let option_y = py + 25 + heading + 5;
+                let option_pad = if columns == 6 { 12 } else { pad };
+                let option_width = if columns == 6 {
+                    (pw - 24 - 80 - 64) / 4
+                } else {
+                    (pw - option_pad * 2) / columns
+                };
+                for (index, short) in SHORT_TIMEOUTS.iter().enumerate() {
+                    let text = if index == 0 {
+                        "Each\ntransaction".to_string()
+                    } else {
+                        format!("{short}\n ")
+                    };
+                    let (option_x, button_width) = match (columns, index) {
+                        (6, 0) => (0, 80),
+                        (6, 5) => (80 + 4 * option_width, 64),
+                        (6, index) => (80 + (index as i32 - 1) * option_width, option_width),
+                        (_, index) => ((index as i32 % columns) * option_width, option_width),
+                    };
+                    let button = out.button(
+                        Timeout(index),
+                        &text,
+                        Rect::new(
+                            px + option_pad + option_x,
+                            option_y + (index as i32 / columns) * 63,
+                            button_width,
+                            60,
+                        ),
+                    );
+                    let selected = index == choice;
+                    button.font = Font::new(13, selected);
+                    button.color = if selected { 0x36d8eb } else { 0xc2ced9 };
+                    button.icon = Some(match index {
+                        0 => Icon::Locked,
+                        5 => Icon::NoLock,
+                        _ => Icon::Clock,
+                    });
+                }
+                let note_y = option_y + (5 / columns + 1) * 63 + 5;
+                let note_height = out.label(
+                    HELP,
+                    Font::new(13, false),
+                    0x9aa4ae,
+                    px + pad,
+                    note_y,
+                    pw - pad * 2,
+                );
+                picker = Some(Rect::new(px, py, pw, note_y + note_height + 12 - py));
+            }
+            (w, card_height)
+        }
+        Card::Review(review) => {
+            let w = 448.min(width - 24).max(1);
+            let inset = (if compact { 20 } else { 24 }).min(w / 5);
+            let inner = w - 2 * inset;
+            let title_width = (inner - 38).max(1);
+            let font = Font::new(if width < 360 { 22 } else { 24 }, true);
+            let title_height = measure(&review.title, font, title_width).1;
+            let header = title_height.max(28);
+            out.text(
+                &review.title,
+                font.size,
+                font.bold,
+                WHITE,
+                Align::Left,
+                Rect::new(
+                    inset,
+                    24 + (header - title_height) / 2,
+                    title_width,
+                    title_height,
+                ),
+            );
+            let close = out.button(
+                Close,
+                "",
+                Rect::new(w - inset - 26, 24 + (header - 26) / 2, 26, 26),
+            );
+            close.color = 0xaaf7fb;
+            close.fill = Some(0x252b30);
+            close.border = Some(0x407379);
+            close.radius = 13;
+            close.icon = Some(Icon::Close);
+            let y = 24 + header + 16;
+            out.line(inset, y, inner);
+            let mut y = y + 21;
+            if !review.headline.is_empty() {
+                let font = Font::new(14, true);
+                let badge_width = review.side.map_or(0, |side| {
+                    measure(side.label(), Font::new(12, true), 0).0 + 24
+                });
+                let headline_width = (inner
+                    - if badge_width == 0 {
+                        0
+                    } else {
+                        badge_width + 12
+                    })
+                .max(1);
+                let headline_height = measure(&review.headline, font, headline_width).1;
+                let row_height = headline_height.max(if badge_width == 0 { 0 } else { 24 });
+                out.text(
+                    &review.headline,
+                    14,
+                    true,
+                    WHITE,
+                    Align::Left,
+                    Rect::new(
+                        inset,
+                        y + (row_height - headline_height) / 2,
+                        headline_width,
+                        headline_height,
+                    ),
+                );
+                if let Some(side) = review.side {
+                    let (color, fill) = if side == Side::Buy {
+                        (BUY, 0x223d30)
+                    } else {
+                        (SELL, 0x4b3237)
+                    };
+                    out.text(
+                        side.label(),
+                        12,
+                        true,
+                        color,
+                        Align::Center,
+                        Rect::new(
+                            w - inset - badge_width,
+                            y + (row_height - 24) / 2,
+                            badge_width,
+                            24,
+                        ),
+                    );
+                    let badge = out.items.last_mut().unwrap();
+                    badge.fill = Some(fill);
+                    badge.radius = 12;
+                }
+                y += row_height + 20;
+            }
+            for (index, (label, value)) in review.rows.iter().enumerate() {
+                if index != 0 {
+                    y += 16;
+                }
+                if review.divider == Some(index) {
+                    out.line(inset, y, inner);
+                    y += 17;
+                }
+                let strong = review.emphasis(index);
+                let label_font = Font::new(14, strong);
+                let value_font = Font::new(14, true);
+                let label_width = measure(label, label_font, 0)
+                    .0
+                    .max(52)
+                    .min(inner / 2)
+                    .max(1);
+                let identity = value.len() == 60 && value.bytes().all(|b| b.is_ascii_uppercase());
+                let mut value_width =
+                    (inner - label_width - if compact && identity { 4 } else { 16 }).max(1);
+                if identity && measure(value, value_font, 0).0 > value_width {
+                    let half = measure(&value[..30], value_font, 0)
+                        .0
+                        .max(measure(&value[30..], value_font, 0).0);
+                    value_width = value_width.min(half + 3);
+                }
+                let label_h = measure(label, label_font, label_width).1;
+                let value_h = measure(value, value_font, value_width).1;
+                let row_h = (if identity { 34 } else { 20 }).max(label_h).max(value_h);
+                out.text(
+                    label,
+                    14,
+                    strong,
+                    if strong { WHITE } else { 0xadb5bd },
+                    Align::Left,
+                    Rect::new(inset, y + (row_h - label_h) / 2, label_width, label_h),
+                );
+                out.text(
+                    value,
+                    14,
+                    true,
+                    WHITE,
+                    Align::Right,
+                    Rect::new(
+                        w - inset - value_width,
+                        y + (row_h - value_h) / 2,
+                        value_width,
+                        value_h,
+                    ),
+                );
+                y += row_h;
+            }
+            y += 24;
+            if review.footer_divider {
+                out.line(inset, y, inner);
+                y += 17;
+            }
+            let caption = review.fee.as_ref().map(|value| format!("+ {value} fee"));
+            let gap = if compact { 8 } else { 12 };
+            let padding = if compact { 16 } else { 34 };
+            let button_font = Font::new(14, true);
+            let mut cancel_width = measure(review.cancel, button_font, 0).0 + padding;
+            let caption_width = caption
+                .as_ref()
+                .map_or(0, |value| measure(value, Font::new(11, false), 0).0);
+            let mut confirm_width = measure(&review.confirm, button_font, 0)
+                .0
+                .max(caption_width)
+                + padding;
+            let button_height = if caption.is_some() {
+                if compact {
+                    50
+                } else {
+                    53
+                }
+            } else {
+                46
+            };
+            let extra = inner - cancel_width - confirm_width - gap;
+            let (cancel_box, confirm_box) = if extra < 0 {
+                let h = measure(&review.confirm, button_font, inner).1
+                    + caption
+                        .as_ref()
+                        .map_or(0, |text| measure(text, Font::new(11, false), inner).1);
+                (
+                    Rect::new(inset, y, inner, button_height),
+                    Rect::new(
+                        inset,
+                        y + button_height + gap,
+                        inner,
+                        button_height.max(h + 16),
+                    ),
+                )
+            } else {
+                if compact {
+                    confirm_width += extra * 3 / 5;
+                    cancel_width = inner - confirm_width - gap;
+                }
+                (
+                    Rect::new(
+                        w - inset - confirm_width - gap - cancel_width,
+                        y,
+                        cancel_width,
+                        button_height,
+                    ),
+                    Rect::new(w - inset - confirm_width, y, confirm_width, button_height),
+                )
+            };
+            let cancel = out.button(Cancel, review.cancel, cancel_box);
+            cancel.border = Some(0x4c5155);
+            cancel.radius = cancel_box.h / 2;
+            let confirm = out.button(Confirm, &review.confirm, confirm_box);
+            confirm.fill = Some(if review.side == Some(Side::Buy) {
+                BUY
+            } else {
+                SELL
+            });
+            confirm.radius = confirm_box.h / 2;
+            confirm.caption = caption;
+            (w, confirm_box.bottom() + 24)
+        }
+    };
+    let available = (height - 48).max(1);
+    let content_height = picker.map_or(card_height, |panel| panel.bottom().max(card_height));
+    // Use the space above the card before scrolling its heading out of view.
+    let visible = content_height.min(available);
+    let centered = (height - card_height.min(available)) / 2;
+    let top = centered.min((height - visible - 24).max(0));
+    Layout {
+        viewport: Rect::new((width - card_width) / 2, top, card_width, visible),
+        card: Rect::new(0, 0, card_width, card_height),
+        picker,
+        picker_anchor,
+        content_height,
+        items: out.items,
+    }
+}

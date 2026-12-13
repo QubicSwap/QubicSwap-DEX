@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
     time::Duration,
 };
 use tauri::{
@@ -35,6 +36,7 @@ struct Feed {
 
 pub struct ExchangeAssets {
     feed: Result<Feed, &'static str>,
+    directory: Option<PathBuf>,
     release: OnceCell<Result<Release, &'static str>>,
 }
 
@@ -175,9 +177,10 @@ impl Asset {
 }
 
 impl ExchangeAssets {
-    pub fn new() -> Self {
+    pub fn new(directory: Option<PathBuf>) -> Self {
         Self {
             feed: Feed::configured(),
+            directory,
             release: OnceCell::new(),
         }
     }
@@ -188,7 +191,21 @@ impl ExchangeAssets {
             .release
             .get_or_init(|| async {
                 let manifest = feed.download("release.json", MANIFEST_LIMIT).await?;
+                // Only explicitly configured loopback HTTP feeds are unsigned.
+                let verified = if feed.base.scheme() == "https" {
+                    let proof = feed.download("release.json.sig", 4096).await?;
+                    Some(crate::exchange_signing::verify(&manifest, &proof)?)
+                } else {
+                    None
+                };
                 let release = Release::parse(&manifest)?;
+                if let Some(verified) = verified {
+                    verified.accept(
+                        self.directory
+                            .as_deref()
+                            .ok_or("Exchange storage unavailable")?,
+                    )?;
+                }
                 eprintln!("Using Exchange release {}", release.release);
                 Ok(release)
             })

@@ -47,7 +47,7 @@ In the profile picker, choose **Manage** and then **Save backup copy**. Import t
 
 ## Build QubicSwap Desktop
 
-This repository includes the Rust wallet, native signing code, macOS controls, synthetic test fixtures and the compiled Wallet interface in `desktop/ui/`. At launch, the app downloads the Exchange manifest and verifies each asset's length and SHA-256 hash before loading it.
+This repository includes the Rust wallet, native signing code, macOS controls, synthetic test fixtures and the compiled Wallet interface in `desktop/ui/`. At launch, this source build verifies the Exchange manifest signature against a bundled recovery public key, checks for rollback against locally accepted releases and verifies each asset's length and SHA-256. The v0.1.0 installers only check the manifest format and asset hashes. No private release keys are needed to build the native app from a provisioned checkout.
 
 <details>
 <summary>Build instructions and native tests</summary>
@@ -91,7 +91,7 @@ macOS defaults to an ad hoc signature. Windows builds are unsigned unless signin
 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
-Fixtures contain public synthetic accounts and must never receive real wallet credentials. Native source is under `desktop/src-tauri/src/` and `desktop/src-tauri/native/`. Rust enforces caller authorization and transaction review. macOS uses native password, seed and approval controls. Windows and Linux use the bundled Wallet WebView for credentials and approvals.
+Fixtures contain public synthetic accounts and must never receive real wallet credentials. Native source is under `desktop/src-tauri/src/` and `desktop/src-tauri/native/`. Rust enforces caller authorization and transaction review. AppKit, Win32 and GTK collect transaction passwords and explicit approval in native cards. The bundled Wallet WebView handles setup, sign-in and management. macOS also uses AppKit for saved-seed authentication and display.
 
 Vault import recognizes official legacy backups and Qubic.NET v2 `.dat` files written by Wallet 0.8.1 with its default Argon2id settings. Native consent precedes conversion to Qubic SDK v3; the original file and password stay unchanged. Qubic.NET accounts and watch-only addresses transfer, while contacts, templates and network-use history remain in the original wallet. Custom Qubic.NET encryption settings and its older PBKDF2 format are unsupported. Storage and backup copies remain v3 only.
 

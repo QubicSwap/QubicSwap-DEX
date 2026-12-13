@@ -56,22 +56,27 @@ fn pending_review(wallet: &mut Wallet, request_id: &str) {
         active: wallet.active_selection(),
         phase: PendingPhase::Review,
         response,
+        _prompt_authority: watch::channel(()).0,
     });
 }
 
 #[test]
-fn transaction_dismissal_cannot_hide_a_newer_request_or_changed_wallet() {
+fn revocation_closes_only_the_cancelled_requests_prompt_authority() {
     let mut wallet = local_wallet();
-    let generation = wallet.signer_generation;
-    pending_draft(&mut wallet, "completed");
-    drop(wallet.pending.take());
-    assert!(wallet.can_dismiss_transaction(generation));
-    pending_draft(&mut wallet, "newer-request");
-    assert!(!wallet.can_dismiss_transaction(generation));
-    drop(wallet.pending.take());
-    wallet.signer_generation += 1;
-    assert!(!wallet.can_dismiss_transaction(generation));
-    assert!(wallet.can_dismiss_transaction(generation + 1));
+    pending_draft(&mut wallet, "cancelled");
+    let (sender, previous) = watch::channel(());
+    wallet.pending.as_mut().unwrap()._prompt_authority = sender;
+    assert!(previous.has_changed().is_ok());
+    wallet.reject();
+    pending_draft(&mut wallet, "retry");
+    let current = wallet
+        .pending
+        .as_ref()
+        .unwrap()
+        ._prompt_authority
+        .subscribe();
+    assert!(previous.has_changed().is_err());
+    assert!(current.has_changed().is_ok());
     fs::remove_dir_all(wallet.directory).unwrap();
 }
 
@@ -125,57 +130,48 @@ fn explicit_rejection_is_unsigned_and_does_not_change_signing_authority() {
 }
 
 #[test]
-fn transaction_unlock_context_rejects_old_requests_selection_and_generation() {
+fn transaction_unlock_context_checks_phase_request_selection_and_generation() {
     let mut wallet = local_wallet();
     let generation = wallet.signer_generation;
     let active = wallet.active_selection();
-    let wallet_id = active.0.clone().unwrap();
-    let identity = active.1.clone().unwrap();
+    let wallet_id = active.0.as_deref().unwrap();
+    let identity = active.1.as_deref().unwrap();
+    let initial = PendingPhase::UnlockForReview(generation);
     wallet.unlocked.clear();
-    pending_review(&mut wallet, "unlock-request");
+    pending_review(&mut wallet, "original");
     assert!(wallet
-        .check_unlock_context(generation, &active, Some("unlock-request"))
+        .check_request_unlock("original", generation, initial)
+        .is_err());
+    wallet.pending.as_mut().unwrap().phase = initial;
+    assert!(wallet
+        .check_request_unlock("original", generation, initial)
         .is_ok());
-    assert!(wallet.approval("unlock-request", generation).is_err());
+    assert!(wallet.check_settings_unlock(generation, &active).is_err());
 
     wallet.reject();
-    pending_review(&mut wallet, "replacement-request");
+    pending_review(&mut wallet, "retry");
+    wallet.pending.as_mut().unwrap().phase = initial;
     assert!(wallet
-        .check_unlock_context(generation, &active, Some("unlock-request"))
+        .check_request_unlock("original", generation, initial)
         .is_err());
     assert!(wallet
-        .check_unlock_context(generation, &active, Some("replacement-request"))
+        .check_request_unlock("retry", generation, PendingPhase::Approved(generation))
+        .is_err());
+    assert!(wallet
+        .check_request_unlock("retry", generation, initial)
         .is_ok());
-    wallet.pending.as_mut().unwrap().phase = PendingPhase::Approved(generation);
+
     let authenticated = wallet
-        .begin_wallet_unlock(&wallet_id)
+        .begin_wallet_unlock(wallet_id)
         .unwrap()
         .unlock("synthetic-wallet-password")
         .unwrap();
-    wallet
-        .finish_wallet_unlock(&wallet_id, authenticated, false, None)
-        .unwrap();
-    assert!(wallet.approval("replacement-request", generation).is_err());
-    wallet
-        .finish_request_unlock("replacement-request", generation, &active)
-        .unwrap();
-    let generation = wallet.signer_generation;
-    assert!(wallet.approval("replacement-request", generation).is_ok());
-    let wrong_selection = (Some("other-wallet".into()), Some(identity.clone()));
+    wallet.select_account(wallet_id, identity).unwrap();
     assert!(wallet
-        .check_unlock_context(generation, &wrong_selection, Some("replacement-request"))
+        .check_request_unlock("retry", generation, initial)
         .is_err());
-
-    wallet.select_account(&wallet_id, &identity).unwrap();
-    pending_review(&mut wallet, "replacement-request");
-    assert!(wallet
-        .check_unlock_context(generation, &active, Some("replacement-request"))
-        .is_err());
-    let generation = wallet.signer_generation;
-    wallet.disconnect();
-    assert!(wallet
-        .check_unlock_context(generation, &active, Some("replacement-request"))
-        .is_err());
+    drop(authenticated);
+    assert!(!wallet.signer_is_live());
     fs::remove_dir_all(wallet.directory).unwrap();
 }
 
@@ -200,8 +196,10 @@ fn initial_draft_unlock_requires_password_then_opens_review_without_approval() {
     pending.phase = PendingPhase::UnlockForReview(generation);
     pending.response = response;
     let original = pending.bytes.clone();
-    assert_eq!(wallet.screen().page, "unlock");
-    assert!(wallet.screen().request.is_some());
+    assert_eq!(
+        wallet.pending.as_ref().unwrap().phase,
+        PendingPhase::UnlockForReview(generation)
+    );
     assert!(wallet.review("initial-unlock", generation).is_err());
     assert!(wallet
         .pending
@@ -245,7 +243,7 @@ fn initial_draft_unlock_requires_password_then_opens_review_without_approval() {
         receiver.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
-    assert_eq!(wallet.screen().page, "approve");
+    assert_eq!(wallet.pending.as_ref().unwrap().phase, PendingPhase::Review);
     let last_used = wallet.unlocked[&wallet_id].last_used;
     assert!(wallet.signer_is_live());
     wallet.review("initial-unlock", generation + 1).unwrap();
@@ -254,7 +252,7 @@ fn initial_draft_unlock_requires_password_then_opens_review_without_approval() {
 }
 
 #[test]
-fn initial_escrow_auth_keeps_compact_loading_until_canonical_review_is_ready() {
+fn initial_escrow_auth_waits_for_canonical_review_before_confirmation() {
     let mut wallet = local_wallet();
     let wallet_id = wallet.active_selection().0.clone().unwrap();
     let active = wallet.active_selection();
@@ -299,9 +297,10 @@ fn initial_escrow_auth_keeps_compact_loading_until_canonical_review_is_ready() {
     assert!(wallet.review("loading-escrow", generation + 1).is_err());
     let last_used = wallet.unlocked[&wallet_id].last_used;
     let _ = wallet.status();
-    let screen = wallet.screen();
-    assert_eq!(screen.page, "unlock");
-    assert_eq!(screen.request.unwrap().id, "loading-escrow");
+    assert!(!wallet.pending.as_ref().unwrap().review_ready());
+    assert!(wallet
+        .review_for_confirmation("loading-escrow", generation + 1)
+        .is_err());
     assert_eq!(wallet.unlocked[&wallet_id].last_used, last_used);
     assert!(wallet
         .pending
@@ -334,7 +333,11 @@ fn initial_unlock_cancel_and_invalidation_never_authorize_or_schedule_the_draft(
     wallet.pending.as_mut().unwrap().phase = PendingPhase::UnlockForReview(generation);
     wallet.lock_all("OS lock during initial password");
     assert!(wallet
-        .check_unlock_context(generation, &active, Some("os-lock"))
+        .check_request_unlock(
+            "os-lock",
+            generation,
+            PendingPhase::UnlockForReview(generation)
+        )
         .is_err());
     assert!(wallet.pending.is_none());
     let generation = wallet.signer_generation;
@@ -344,7 +347,11 @@ fn initial_unlock_cancel_and_invalidation_never_authorize_or_schedule_the_draft(
         .select_account(active.0.as_deref().unwrap(), active.1.as_deref().unwrap())
         .unwrap();
     assert!(wallet
-        .check_unlock_context(generation, &active, Some("selection-change"))
+        .check_request_unlock(
+            "selection-change",
+            generation,
+            PendingPhase::UnlockForReview(generation)
+        )
         .is_err());
     assert!(wallet.pending.is_none());
     let generation = wallet.signer_generation;
@@ -375,11 +382,14 @@ fn draft_review_outlives_idle_keys_and_requires_unlock_after_confirmation() {
     assert!(wallet.expire_signers(Instant::now()));
     assert!(wallet.unlocked.is_empty());
     assert!(wallet.pending.is_some());
-    assert_eq!(wallet.screen().page, "approve");
+    assert_eq!(wallet.pending.as_ref().unwrap().phase, PendingPhase::Review);
     assert_eq!(wallet.signer_generation, generation);
 
-    wallet.pending.as_mut().unwrap().phase = PendingPhase::Approved(generation);
-    assert_eq!(wallet.screen().page, "unlock");
+    assert!(wallet.confirm_review("draft", generation).unwrap());
+    assert_eq!(
+        wallet.pending.as_ref().unwrap().phase,
+        PendingPhase::Approved(generation)
+    );
     let authenticated = wallet
         .begin_wallet_unlock(&wallet_id)
         .unwrap()
@@ -393,6 +403,30 @@ fn draft_review_outlives_idle_keys_and_requires_unlock_after_confirmation() {
         .unwrap();
     assert!(wallet.approval("draft", generation + 1).is_ok());
     assert_eq!(wallet.pending.as_ref().unwrap().summary.tick, 0);
+    fs::remove_dir_all(wallet.directory).unwrap();
+}
+
+#[test]
+fn fixed_tick_expiry_at_confirmation_revokes_before_the_idle_worker_runs() {
+    let mut wallet = local_wallet();
+    let wallet_id = wallet.profile_id.clone().unwrap();
+    let generation = wallet.signer_generation;
+    pending_review(&mut wallet, "fixed-tick");
+    let (response, receiver) = oneshot::channel();
+    wallet.pending.as_mut().unwrap().response = response;
+    wallet.unlocked.get_mut(&wallet_id).unwrap().last_used =
+        Instant::now() - DEFAULT_SIGNER_IDLE - Duration::from_secs(1);
+
+    assert_eq!(
+        wallet.confirm_review("fixed-tick", generation),
+        Err(SIGNER_IDLE_ERROR.into())
+    );
+    assert_eq!(
+        receiver.blocking_recv().unwrap(),
+        Err(SIGNER_IDLE_ERROR.into())
+    );
+    assert!(wallet.pending.is_none());
+    assert!(wallet.unlocked.is_empty());
     fs::remove_dir_all(wallet.directory).unwrap();
 }
 
@@ -1908,6 +1942,7 @@ fn locking_signing_keeps_the_profile_and_its_encrypted_file() {
         active: w.active_selection(),
         phase: PendingPhase::Review,
         response: sender,
+        _prompt_authority: watch::channel(()).0,
     });
 
     assert!(w.status().signer_unlocked);
@@ -2069,6 +2104,7 @@ fn password_connect_installs_signer_and_disconnect_cancels_signing() {
         active: w.active_selection(),
         phase: PendingPhase::Review,
         response: sender,
+        _prompt_authority: watch::channel(()).0,
     });
     w.disconnect();
     assert!(w.unlocked.is_empty());
@@ -2231,7 +2267,7 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     let generation = w.signer_generation;
     let active = w.active_selection();
     let authenticated = unlock.unlock("synthetic-wallet-password").unwrap();
-    w.check_unlock_context(generation, &active, None).unwrap();
+    w.check_settings_unlock(generation, &active).unwrap();
     w.finish_wallet_unlock(&wallet_id, authenticated, false, None)
         .unwrap();
     assert!(w.status().signer_unlocked);
@@ -2241,7 +2277,7 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     let generation = w.signer_generation;
     w.apply_os_lock(LockEvent::FullLock);
     assert!(unlock.unlock("synthetic-wallet-password").is_ok());
-    assert!(w.check_unlock_context(generation, &active, None).is_err());
+    assert!(w.check_settings_unlock(generation, &active).is_err());
     assert!(w.status().connected);
     assert!(w.unlocked.is_empty());
     assert_eq!(w.status().signing_timeout, no_lock);
@@ -2298,7 +2334,7 @@ fn mac_screen_lock_keeps_only_until_sign_out_signing_and_cancels_approval() {
             receiver.blocking_recv().unwrap(),
             Err("Screen locked".into())
         );
-        assert!(w.check_unlock_context(generation, &active, None).is_err());
+        assert!(w.check_settings_unlock(generation, &active).is_err());
         assert_eq!(
             w.sign_approved("approved", generation, 100).unwrap_err(),
             "Signing request was cancelled"
@@ -2337,8 +2373,12 @@ fn pending_transaction_unlock_requires_native_choice_to_change_the_signing_timeo
     let active = w.active_selection();
     let unlock = w.begin_wallet_unlock(&wallet_id).unwrap();
     let authenticated = unlock.unlock("synthetic-wallet-password").unwrap();
-    w.check_unlock_context(generation, &active, Some("transaction-unlock"))
-        .unwrap();
+    w.check_request_unlock(
+        "transaction-unlock",
+        generation,
+        PendingPhase::UnlockForReview(generation),
+    )
+    .unwrap();
     assert!(w
         .finish_wallet_unlock(
             &wallet_id,
@@ -2356,8 +2396,12 @@ fn pending_transaction_unlock_requires_native_choice_to_change_the_signing_timeo
         .unwrap()
         .unlock("synthetic-wallet-password")
         .unwrap();
-    w.check_unlock_context(generation, &active, Some("transaction-unlock"))
-        .unwrap();
+    w.check_request_unlock(
+        "transaction-unlock",
+        generation,
+        PendingPhase::UnlockForReview(generation),
+    )
+    .unwrap();
     w.finish_wallet_unlock(
         &wallet_id,
         authenticated,

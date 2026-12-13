@@ -302,6 +302,30 @@ impl Snapshot {
 }
 
 #[cfg(test)]
+pub(crate) fn review_fixture(procedure: u16) -> Snapshot {
+    Snapshot {
+        index: 12,
+        procedure,
+        maker: [3; 32],
+        acceptor: Some([4; 32]),
+        offered_qu: 100,
+        requested_qu: 0,
+        offered: vec![Asset {
+            issuer: [5; 32],
+            name: *b"QMINE\0\0\0",
+            amount: 1000,
+        }],
+        requested: vec![Asset {
+            issuer: [6; 32],
+            name: *b"QCAP\0\0\0\0",
+            amount: 50,
+        }],
+        creation_epoch: 186,
+        share_fee: 0,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn response() -> Vec<u8> {
