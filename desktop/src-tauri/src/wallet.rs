@@ -247,13 +247,35 @@ fn ensure_name(value: &str) -> Result<(), String> {
 pub(crate) const NEW_PASSWORD_ERROR: &str =
     "Use a stronger profile password: several unrelated words or a long random password";
 
-/// New wallets and password changes require a strong password; imports retain their original policy.
-pub(crate) fn ensure_new_password(password: &str) -> Result<(), String> {
-    if zxcvbn::zxcvbn(password, &[]).score() < zxcvbn::Score::Four {
+/// Only profile creation and password changes can opt in to a weak password.
+fn ensure_new_password(password: &str, accept_weak_password: Option<bool>) -> Result<(), String> {
+    if password.is_empty()
+        || (accept_weak_password != Some(true)
+            && zxcvbn::zxcvbn(password, &[]).score() < zxcvbn::Score::Four)
+    {
         return Err(NEW_PASSWORD_ERROR.into());
     }
     Ok(())
 }
+
+fn create_profile(
+    password: &str,
+    seed: ProtectedBytes,
+    accept_weak_password: Option<bool>,
+) -> Result<Unlocked, String> {
+    ensure_new_password(password, accept_weak_password)?;
+    wallet_crypto::new(password, seed, "Wallet 1".into())
+}
+
+fn encrypt_with_new_password(
+    authenticated: &mut Unlocked,
+    password: &str,
+    accept_weak_password: Option<bool>,
+) -> Result<Vec<u8>, String> {
+    ensure_new_password(password, accept_weak_password)?;
+    authenticated.export(wallet_crypto::ExportKey::derive(password)?)
+}
+
 impl Wallet {
     pub fn load(directory: PathBuf) -> Result<Self, String> {
         let data = WalletData::load(&directory)?;

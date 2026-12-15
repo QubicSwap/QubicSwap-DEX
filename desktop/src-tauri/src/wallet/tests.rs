@@ -1137,14 +1137,12 @@ fn account_rename_settings_failure_keeps_the_updated_file_and_requires_target_re
 }
 
 fn password_change_ciphertext(wallet: &Wallet, wallet_id: &str, old_password: &str) -> Vec<u8> {
-    ensure_new_password(CHANGED_WALLET_PASSWORD).unwrap();
-    wallet
+    let mut authenticated = wallet
         .saved_wallet_file(wallet_id)
         .unwrap()
         .unlock(old_password)
-        .unwrap()
-        .export(wallet_crypto::ExportKey::derive(CHANGED_WALLET_PASSWORD).unwrap())
-        .unwrap()
+        .unwrap();
+    encrypt_with_new_password(&mut authenticated, CHANGED_WALLET_PASSWORD, None).unwrap()
 }
 
 fn account_removal(
@@ -2448,18 +2446,33 @@ fn browsing_does_not_extend_signer_activity_and_successful_account_save_does() {
     fs::remove_dir_all(w.directory).unwrap();
 }
 #[test]
-fn new_password_policy_rejects_weak_passwords() {
-    assert!(ensure_new_password("test1234").is_err());
+fn weak_passwords_need_separate_consent_for_creation_and_change() {
+    let create =
+        |password, consent| create_profile(password, keys::random_seed().unwrap(), consent);
+    assert!(create("", Some(true)).is_err());
+    assert!(create("test1234", None).is_err());
+    assert!(create("test1234", Some(false)).is_err());
+    let mut profile = create("test1234", Some(true)).unwrap();
+
+    let mut change = |password, consent| encrypt_with_new_password(&mut profile, password, consent);
+    assert!(change("", Some(true)).is_err());
+    assert!(change("weak", None).is_err());
+    assert!(change("weak", Some(false)).is_err());
+    let encrypted = change("weak", Some(true)).unwrap();
+    assert!(wallet_crypto::unlock(&encrypted, "weak").is_ok());
+}
+#[test]
+fn new_password_policy_and_feedback_agree_on_the_strength_threshold() {
     let password = "TestMeNow!";
     assert_eq!(
-        ensure_new_password(password).unwrap_err(),
+        ensure_new_password(password, None).unwrap_err(),
         NEW_PASSWORD_ERROR
     );
     assert_eq!(
         serde_json::to_value(PasswordStrength::estimate(password)).unwrap(),
         serde_json::json!({ "score": 3, "strong": false, "feedback": NEW_PASSWORD_ERROR })
     );
-    assert!(ensure_new_password("F6!z9Kn#L0Pq8&W2t4M").is_ok());
+    assert!(ensure_new_password("F6!z9Kn#L0Pq8&W2t4M", None).is_ok());
 }
 #[test]
 fn locks_invalidate_in_flight_secret_operations() {

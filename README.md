@@ -14,13 +14,13 @@
 
 ## Install on desktop
 
-| Platform | Download v0.1.0 | Installation |
+| Platform | Download v0.1.1 | Installation |
 | --- | --- | --- |
-| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.0/QubicSwap_0.1.0_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
-| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.0/QubicSwap_0.1.0_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer is unsigned. |
-| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.0/QubicSwap_0.1.0_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
+| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.1/QubicSwap_0.1.1_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
+| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.1/QubicSwap_0.1.1_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer is unsigned. |
+| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.1/QubicSwap_0.1.1_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
 
-[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.0)
+[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.1)
 
 ## FAQ
 
@@ -47,7 +47,7 @@ In the profile picker, choose **Manage** and then **Save backup copy**. Import t
 
 ## Build QubicSwap Desktop
 
-This repository includes the Rust wallet, native signing code, macOS controls, synthetic test fixtures and the compiled Wallet interface in `desktop/ui/`. At launch, this source build verifies the Exchange manifest signature against a bundled recovery public key, checks for rollback against locally accepted releases and verifies each asset's length and SHA-256. The v0.1.0 installers only check the manifest format and asset hashes. No private release keys are needed to build the native app from a provisioned checkout.
+This repository includes the Rust wallet, native signing code, macOS controls, synthetic test fixtures and the compiled Wallet interface in `desktop/ui/`. At launch, this source build verifies the Exchange manifest signature against a bundled recovery public key, checks for rollback against locally accepted releases and verifies each asset's length and SHA-256. The original v0.1.0 installers checked only the manifest format and asset hashes. No private release keys are needed to build the native app from a provisioned checkout.
 
 <details>
 <summary>Build instructions and native tests</summary>

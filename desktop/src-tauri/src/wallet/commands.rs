@@ -232,6 +232,7 @@ pub async fn wallet_create_wallet(
     password: String,
     seed: Option<String>,
     seed_phrase: Option<String>,
+    accept_weak_password: Option<bool>,
 ) -> Result<Status, String> {
     let (seed, seed_phrase) = (seed.map(Zeroizing::new), seed_phrase.map(Zeroizing::new));
     wallet_only(&window)?;
@@ -244,11 +245,8 @@ pub async fn wallet_create_wallet(
     };
     ensure_name(&name)?;
     let seed = resolve_seed(seed, seed_phrase)?;
-    let unlocked = password_work(move || {
-        ensure_new_password(&password)?;
-        wallet_crypto::new(&password, seed, "Wallet 1".into())
-    })
-    .await?;
+    let unlocked =
+        password_work(move || create_profile(&password, seed, accept_weak_password)).await?;
     let mut w = state.wallet()?;
     w.check_signer_generation(generation)?;
     w.add_wallet(name, unlocked)?;
@@ -626,6 +624,7 @@ pub async fn wallet_change_password(
     wallet_id: String,
     old_password: String,
     new_password: String,
+    accept_weak_password: Option<bool>,
 ) -> Result<Status, String> {
     wallet_only(&window)?;
     let old_password = Zeroizing::new(old_password);
@@ -643,9 +642,7 @@ pub async fn wallet_change_password(
     let encrypted = password_work(move || {
         let mut authenticated = saved.unlock(&old_password)?;
         drop(old_password);
-        ensure_new_password(&new_password)?;
-        let export = wallet_crypto::ExportKey::derive(&new_password)?;
-        authenticated.export(export)
+        encrypt_with_new_password(&mut authenticated, &new_password, accept_weak_password)
     })
     .await?;
     let mut w = state.wallet()?;
