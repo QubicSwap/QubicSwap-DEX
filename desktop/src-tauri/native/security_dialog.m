@@ -552,7 +552,7 @@ static NSString *const QSRecoveryTitle = @"Show recovery seed";
     self.breadcrumb.selectable = NO;
     self.breadcrumb.maximumNumberOfLines = 1;
     self.breadcrumb.lineBreakMode = NSLineBreakByTruncatingTail;
-    NSMutableAttributedString *location = [[NSMutableAttributedString alloc] initWithString:@"Wallets  /  " attributes:@{
+    NSMutableAttributedString *location = [[NSMutableAttributedString alloc] initWithString:@"Accounts  /  " attributes:@{
         NSForegroundColorAttributeName: QSColor(0x9aa4ae), NSFontAttributeName: self.breadcrumb.font
     }];
     [location appendAttributedString:[[NSAttributedString alloc] initWithString:QSRecoveryTitle attributes:@{
@@ -573,8 +573,8 @@ static NSString *const QSRecoveryTitle = @"Show recovery seed";
     self.back.attributedTitle = [[NSAttributedString alloc] initWithString:@"←" attributes:@{
         NSForegroundColorAttributeName: QSColor(0xe6ecf1), NSFontAttributeName: [NSFont systemFontOfSize:18]
     }];
-    self.back.toolTip = @"Back to Wallets";
-    self.back.accessibilityLabel = @"Back to Wallets";
+    self.back.toolTip = @"Back to Accounts";
+    self.back.accessibilityLabel = @"Back to Accounts";
     self.heading = QSText(QSRecoveryTitle, NSZeroRect, 20, QSColor(0xf8f9fa));
     self.heading.font = [NSFont systemFontOfSize:20 weight:NSFontWeightSemibold];
     self.heading.lineBreakMode = NSLineBreakByWordWrapping;
@@ -1044,7 +1044,7 @@ static NSView *QSReviewDivider(NSView *parent) {
             self.locateFile.image = QSRightArrow(accent, 16);
             self.locateFile.imagePosition = NSImageRight;
             self.locateFile.imageHugsTitle = YES;
-            self.locateFile.toolTip = self.locateFile.accessibilityLabel = @"Locate profile file in Finder";
+            self.locateFile.toolTip = self.locateFile.accessibilityLabel = @"Locate encrypted file in Finder";
             [self.details addSubview:self.locateFile];
         }
     }
@@ -1374,7 +1374,7 @@ static NSView *QSReviewDivider(NSView *parent) {
     (void)sender;
     QSSecurityDialog *owner = self.owner;
     if (![self.profileFileURL checkResourceIsReachableAndReturnError:NULL]) {
-        owner.error.stringValue = @"Could not locate the profile file.";
+        owner.error.stringValue = @"Could not locate the wallet file.";
         return;
     }
     owner.error.stringValue = @"";

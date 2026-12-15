@@ -379,7 +379,7 @@ static NSImage *QSSeedCopyImage(BOOL copied) {
     self.mode.stringValue = [NSString stringWithFormat:@"Verify your backup · %lu of 55 correct", (unsigned long)self.verificationIndex];
     if (self.verificationIndex == self.letters.count) {
         self.error.textColor = QSColor(0x82dfbb);
-        self.error.stringValue = @"All 55 letters match this wallet's recovery seed.";
+        self.error.stringValue = @"All 55 letters match this account’s recovery seed.";
         [self.panel makeFirstResponder:self.verifyButton];
     } else {
         self.error.textColor = QSColor(0xa6b9ce);

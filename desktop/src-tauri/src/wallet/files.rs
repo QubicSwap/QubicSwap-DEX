@@ -21,11 +21,11 @@ impl SavedWalletFile {
                 .position(|saved| {
                     saved.identity == account.identity && saved.watch_only == account.watch_only
                 })
-                .ok_or("Wallets do not match the profile metadata")?;
+                .ok_or("Accounts do not match the wallet metadata")?;
             unmatched.remove(index);
         }
         if !unmatched.is_empty() {
-            return Err("Wallets do not match the profile metadata".into());
+            return Err("Accounts do not match the wallet metadata".into());
         }
         Ok(())
     }
@@ -69,7 +69,7 @@ impl Wallet {
         let unlock = self.read_wallet_unlock(wallet_id)?;
         if unlock.refresh_accounts {
             return Err(
-                "Profile file changed. Sign in to reload it before backing it up or deleting it."
+                "Wallet file changed. Sign in to reload it before backing it up or deleting it."
                     .into(),
             );
         }
@@ -102,9 +102,7 @@ impl Wallet {
         let info = self.wallet_info(wallet_id)?.clone();
         let deletion = if let Some(hash) = expected_hash {
             if info.file_hash != hash {
-                return Err(
-                    "Profile file changed. Sign in to reload it before deleting it.".into(),
-                );
+                return Err("Wallet file changed. Sign in to reload it before deleting it.".into());
             }
             Some((storage::managed_wallet_path(&self.directory, &info)?, hash))
         } else {
@@ -130,7 +128,7 @@ impl Wallet {
                 storage::remove_wallet_file(&self.directory, &info)
             };
             delete().map_err(|error| {
-                format!("Profile removed from QubicSwap, but its encrypted file was not deleted at {}: {error}", path.display())
+                format!("Wallet removed from QubicSwap, but its encrypted file was not deleted at {}: {error}", path.display())
             })?;
         }
         Ok(())
@@ -166,7 +164,7 @@ impl Wallet {
     ) -> Result<Vec<u8>, String> {
         let bytes = self.read_wallet_file(wallet_id)?;
         if storage::ciphertext_hash(&bytes) != expected_hash {
-            return Err("Profile file changed during the operation. Try again.".into());
+            return Err("Wallet file changed during the operation. Try again.".into());
         }
         Ok(bytes)
     }
@@ -192,7 +190,7 @@ impl Wallet {
         self.check_wallet_edit(generation, active, wallet_id)?;
         let data = self.data.clone().ok_or("Wallet not configured")?;
         self.save_wallet_edit(data, wallet_id, encrypted,
-            "The NEW password now applies to the encrypted profile file. Unlock with the NEW password to reload it, then save a new backup")
+            "The NEW password now applies to the encrypted wallet file. Unlock with the NEW password to reload it, then save a new backup")
     }
     /// Remove only the authenticated account, keeping its wallet available even when empty.
     pub(super) fn finish_account_removal(
@@ -213,7 +211,7 @@ impl Wallet {
                     && account.identity == removed.identity
                     && account.watch_only == removed.watch_only
             })
-            .ok_or("Unknown wallet")?;
+            .ok_or("Unknown account")?;
         data.accounts.remove(index);
         if data.active_wallet_id.as_deref() == Some(wallet_id)
             && data.active_identity.as_deref() == Some(removed.identity.as_str())
@@ -226,7 +224,7 @@ impl Wallet {
             data.active_wallet_id = next.map(|account| account.wallet_id.clone());
         }
         self.save_wallet_edit(data, wallet_id, encrypted,
-            "Wallet removed from the encrypted profile file. Unlock with the profile password to reload the remaining wallets")
+            "Account removed from the encrypted wallet file. Unlock with the wallet password to reload the remaining accounts")
     }
     /// Replace the encrypted file before its cache, dropping only the edited wallet's signer.
     fn save_wallet_edit(
@@ -240,7 +238,7 @@ impl Wallet {
             .wallets
             .iter_mut()
             .find(|wallet| wallet.id == wallet_id)
-            .ok_or("Unknown profile")?;
+            .ok_or("Unknown wallet")?;
         if let Err(error) = storage::replace_wallet_file(&self.directory, info, &encrypted) {
             // A directory flush can fail after the atomic replacement has already published.
             if self
@@ -266,14 +264,14 @@ impl Wallet {
         match std::fs::symlink_metadata(path) {
             Ok(_) => Ok(false),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(_) => Err("Could not locate profile file".into()),
+            Err(_) => Err("Could not locate wallet file".into()),
         }
     }
     pub(super) fn read_wallet_file(&self, wallet_id: &str) -> Result<Vec<u8>, String> {
         let info = self.wallet_info(wallet_id)?;
         if self.wallet_file_missing(wallet_id)? {
             return Err(format!(
-                "Profile file is missing: {}. Restore the file or import a backup.",
+                "Wallet file is missing: {}. Restore the file or import a backup.",
                 info.file_name
             ));
         }
@@ -283,7 +281,7 @@ impl Wallet {
     pub(super) fn check_wallet_file(&self, wallet_id: &str) -> Result<(), String> {
         let bytes = self.read_wallet_file(wallet_id)?;
         if storage::ciphertext_hash(&bytes) != self.wallet_info(wallet_id)?.file_hash {
-            return Err("Profile file changed. Unlock it again to reload its wallets.".into());
+            return Err("Wallet file changed. Unlock it again to reload its accounts.".into());
         }
         Ok(())
     }
@@ -291,7 +289,7 @@ impl Wallet {
         self.unlocked.remove(wallet_id);
         self.signer_generation += 1;
         if self.active_selection().0.as_deref() == Some(wallet_id) {
-            self.cancel("Profile file changed or became unavailable");
+            self.cancel("Wallet file changed or became unavailable");
         }
     }
     pub(super) fn begin_wallet_unlock(&mut self, wallet_id: &str) -> Result<WalletUnlock, String> {
@@ -345,7 +343,7 @@ impl Wallet {
         }
         if storage::ciphertext_hash(&self.read_wallet_file(wallet_id)?) != authenticated.hash {
             self.invalidate_wallet(wallet_id);
-            return Err("Profile file changed during unlock. Try again.".into());
+            return Err("Wallet file changed during unlock. Try again.".into());
         }
         let mut data = self.data.clone().ok_or("Wallet not configured")?;
         let accounts: Vec<_> = authenticated
@@ -418,9 +416,7 @@ impl Wallet {
         let path = storage::managed_wallet_path(&self.directory, info)?;
         let bytes = input::read_wallet_file(source)?;
         if storage::ciphertext_hash(&bytes) != info.file_hash {
-            return Err(
-                "This is a different profile file. Import it as a separate profile.".into(),
-            );
+            return Err("This is a different wallet file. Import it as a separate wallet.".into());
         }
         std::fs::create_dir_all(self.directory.join("wallets"))
             .map_err(|_| "Could not create wallet storage")?;
@@ -437,7 +433,7 @@ impl Wallet {
             self.active_profile(wallet_id)?;
         }
         if !self.wallet_file_missing(wallet_id)? {
-            return Err("The profile file already exists. Unlock it to reload its wallets.".into());
+            return Err("The wallet file already exists. Unlock it to reload its accounts.".into());
         }
         Ok(())
     }
@@ -445,7 +441,7 @@ impl Wallet {
     pub(super) fn saved_wallet_file(&self, wallet_id: &str) -> Result<SavedWalletFile, String> {
         let bytes = self.read_wallet_file(wallet_id)?;
         if storage::ciphertext_hash(&bytes) != self.wallet_info(wallet_id)?.file_hash {
-            return Err("Profile file changed. Unlock it again to reload its wallets.".into());
+            return Err("Wallet file changed. Unlock it again to reload its accounts.".into());
         }
         let data = self.data.as_ref().ok_or("Wallet not configured")?;
         Ok(SavedWalletFile {

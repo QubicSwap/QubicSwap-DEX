@@ -1,7 +1,7 @@
 (() => {
   let shown = false;
 
-  // Keep profiles reachable when Exchange cannot start.
+  // Keep wallets reachable when Exchange cannot start.
   function showUnavailableExchange() {
     if (shown) return;
     shown = true;
@@ -118,8 +118,8 @@
           <div class="status-accent" aria-hidden="true"></div>
           <h1>QubicSwap Exchange is unavailable</h1>
           <p>The Exchange may be down, or your internet connection may be offline. Quit and reopen QubicSwap to try again.</p>
-          <p class="wallet-note">Your profiles are available offline. You can still manage your profiles and backups.</p>
-          <button type="button">Open profiles</button>
+          <p class="wallet-note">You can still manage your wallets and backups offline.</p>
+          <button type="button">Open wallets</button>
           <p role="status"></p>
         </section>
       </main>

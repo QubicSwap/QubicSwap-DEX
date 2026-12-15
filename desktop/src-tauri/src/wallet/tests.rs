@@ -1037,13 +1037,13 @@ fn account_rename_rejects_invalid_names_accounts_and_unavailable_authority_witho
     assert!(wallet
         .rename_account(&target.id, &identity, "Name".into())
         .unwrap_err()
-        .contains("Profile file changed"));
+        .contains("Wallet file changed"));
     assert_eq!(fs::read(&path).unwrap(), changed);
     fs::remove_file(&path).unwrap();
     assert!(wallet
         .rename_account(&target.id, &identity, "Name".into())
         .unwrap_err()
-        .contains("Profile file is missing"));
+        .contains("Wallet file is missing"));
     assert!(!path.exists());
     fs::write(&path, &original).unwrap();
     wallet.unlocked.remove(&target.id);
@@ -1080,7 +1080,7 @@ fn account_rename_settings_failure_keeps_the_updated_file_and_requires_target_re
     let error = wallet
         .rename_account(&target, &identity, "Renamed".into())
         .unwrap_err();
-    assert!(error.contains("Wallet renamed in the encrypted profile file"));
+    assert!(error.contains("Account renamed in the encrypted wallet file"));
     assert!(!wallet.unlocked.contains_key(&target));
     assert_eq!(wallet.active_selection(), selection);
     assert!(wallet.status().connected);
@@ -1404,7 +1404,7 @@ fn account_removal_settings_failure_keeps_the_updated_file_and_reload_repairs_an
             encrypted,
         )
         .unwrap_err();
-    assert!(error.contains("Wallet removed from the encrypted profile file"));
+    assert!(error.contains("Account removed from the encrypted wallet file"));
     assert!(w.unlocked.is_empty());
     assert_eq!(
         fs::read(w.directory.join("settings.json")).unwrap(),
@@ -1869,7 +1869,7 @@ fn account_file_survives_settings_failure_and_authenticated_unlock_repairs_cache
             "Account 2".into(),
         )
         .unwrap_err();
-    assert!(error.contains("Wallet saved in the encrypted profile file"));
+    assert!(error.contains("Account saved in the encrypted wallet file"));
     assert_eq!(w.data.as_ref().unwrap().accounts.len(), 1);
     assert_eq!(w.data.as_ref().unwrap().wallet_data, original.wallet_data);
     assert!(!w.unlocked.contains_key(&wallet_id));
@@ -2044,7 +2044,7 @@ fn adding_or_connecting_a_profile_requires_signing_out_before_any_changes() {
         wallet
             .add_wallet("Another profile".into(), imported)
             .unwrap_err(),
-        "Sign out of the current profile first"
+        "Sign out of the current wallet first"
     );
     assert!(wallet
         .connect_for_test(&target, "synthetic-wallet-password")
@@ -2933,7 +2933,7 @@ fn missing_file_is_isolated_and_only_its_exact_backup_can_restore_it() {
     assert!(wallet
         .restore_wallet_file(&target, &wrong_backup)
         .unwrap_err()
-        .contains("different profile file"));
+        .contains("different wallet file"));
     assert!(!target_path.exists());
     let settings = fs::read(directory.join("settings.json")).unwrap();
     wallet.restore_wallet_file(&target, &backup).unwrap();

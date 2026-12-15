@@ -245,7 +245,7 @@ fn ensure_name(value: &str) -> Result<(), String> {
     }
 }
 pub(crate) const NEW_PASSWORD_ERROR: &str =
-    "Use a stronger profile password: several unrelated words or a long random password";
+    "Use a stronger password: several unrelated words or a long random password";
 
 /// Only profile creation and password changes can opt in to a weak password.
 fn ensure_new_password(password: &str, accept_weak_password: Option<bool>) -> Result<(), String> {
@@ -264,7 +264,7 @@ fn create_profile(
     accept_weak_password: Option<bool>,
 ) -> Result<Unlocked, String> {
     ensure_new_password(password, accept_weak_password)?;
-    wallet_crypto::new(password, seed, "Wallet 1".into())
+    wallet_crypto::new(password, seed, "Account 1".into())
 }
 
 fn encrypt_with_new_password(
@@ -309,7 +309,7 @@ impl Wallet {
             .wallets
             .iter()
             .find(|wallet| wallet.id == wallet_id)
-            .ok_or_else(|| "Unknown profile".into())
+            .ok_or_else(|| "Unknown wallet".into())
     }
     fn status(&self) -> Status {
         let now = Instant::now();
@@ -376,17 +376,17 @@ impl Wallet {
     fn session(&self) -> Result<&str, String> {
         self.profile_id
             .as_deref()
-            .ok_or_else(|| "Sign in to a profile first".into())
+            .ok_or_else(|| "Sign in to a wallet first".into())
     }
     fn signed_out(&self) -> Result<(), String> {
         if self.profile_id.is_some() {
-            return Err("Sign out of the current profile first".into());
+            return Err("Sign out of the current wallet first".into());
         }
         Ok(())
     }
     fn active_profile(&self, wallet_id: &str) -> Result<(), String> {
         if self.session()? != wallet_id {
-            return Err("This profile is outside the current session".into());
+            return Err("This wallet is outside the current session".into());
         }
         Ok(())
     }
@@ -418,7 +418,7 @@ impl Wallet {
         self.check_signer_generation(generation)?;
         self.session()?;
         if self.active_selection() != *active {
-            return Err("Wallet selection changed while this operation was in progress".into());
+            return Err("Account selection changed while this operation was in progress".into());
         }
         Ok(())
     }
@@ -428,12 +428,12 @@ impl Wallet {
         if self.pending.is_some() {
             return Err("Another signing request is awaiting approval".into());
         }
-        let account = self.active_account().ok_or("Select a wallet")?;
+        let account = self.active_account().ok_or("Select an account")?;
         if account.watch_only {
-            return Err("Watch-only wallets cannot sign".into());
+            return Err("Watch-only accounts cannot sign".into());
         }
         if account.identity != summary.source {
-            return Err("Transaction source does not match the selected wallet".into());
+            return Err("Transaction source does not match the selected account".into());
         }
         self.check_wallet_file(&account.wallet_id)?;
         Ok(())
@@ -477,7 +477,7 @@ impl Wallet {
         let account = self
             .active_account()
             .filter(|a| a.identity == pending.summary.source && !a.watch_only)
-            .ok_or("Signing wallet changed")?;
+            .ok_or("Signing account changed")?;
         self.check_wallet_file(&account.wallet_id)?;
         Ok(pending)
     }
@@ -609,7 +609,7 @@ impl Wallet {
             .wallets
             .iter_mut()
             .find(|profile| profile.id == wallet_id)
-            .ok_or("Unknown profile")?;
+            .ok_or("Unknown wallet")?;
         if profile.name == name {
             return Ok(());
         }
@@ -624,13 +624,13 @@ impl Wallet {
             .iter()
             .any(|a| a.wallet_id == wallet_id && a.identity == identity)
         {
-            return Err("Unknown wallet".into());
+            return Err("Unknown account".into());
         }
         data.active_identity = Some(identity.into());
         data.active_wallet_id = Some(wallet_id.into());
         self.save_data(data)?;
         self.signer_generation += 1;
-        self.cancel("Wallet changed");
+        self.cancel("Account changed");
         Ok(())
     }
     fn selected_wallet(&self, wallet_id: Option<String>) -> Result<String, String> {
@@ -678,7 +678,7 @@ impl Wallet {
         p.active_identity = accounts.first().map(|account| account.identity.clone());
         p.active_wallet_id = accounts.first().map(|account| account.wallet_id.clone());
         p.accounts.extend(accounts);
-        self.save_data(p).map_err(|error| format!("Encrypted profile file saved at {} but app settings could not be confirmed. Reopen the app and import this file if the profile is missing. {error}", path.display()))?;
+        self.save_data(p).map_err(|error| format!("Encrypted wallet file saved at {} but app settings could not be confirmed. Reopen the app and import this file if the wallet is missing. {error}", path.display()))?;
         self.enter_profile(&wallet_id, SigningTimeout::default());
         self.unlocked.insert(
             wallet_id,
@@ -698,7 +698,7 @@ impl Wallet {
         let (encrypted, added) = self
             .unlocked
             .get_mut(&wallet_id)
-            .ok_or("Unlock signing with the profile password first")?
+            .ok_or("Unlock signing with the wallet password first")?
             .signer()?
             .prepare_account(seed, name)?;
         let mut data = self.data.clone().ok_or("Wallet not configured")?;
@@ -707,7 +707,7 @@ impl Wallet {
             .iter()
             .any(|a| a.wallet_id == wallet_id && a.identity == added.identity)
         {
-            return Err("Wallet already exists".into());
+            return Err("Account already exists".into());
         }
         data.accounts.push(Account {
             identity: added.identity.clone(),
@@ -725,11 +725,11 @@ impl Wallet {
             .wallets
             .iter_mut()
             .find(|wallet| wallet.id == wallet_id)
-            .ok_or("Unknown profile")?;
+            .ok_or("Unknown wallet")?;
         storage::replace_wallet_file(&self.directory, info, &encrypted)?;
         if let Err(error) = self.save_data(data) {
             self.invalidate_wallet(&wallet_id);
-            return Err(format!("Wallet saved in the encrypted profile file, but app settings could not be updated. Unlock signing to reload the profile: {error}"));
+            return Err(format!("Account saved in the encrypted wallet file, but app settings could not be updated. Unlock signing to reload the wallet: {error}"));
         }
         let signer = self.unlocked.get_mut(&wallet_id).unwrap();
         signer.wallet.commit_account(encrypted, added);
@@ -751,11 +751,11 @@ impl Wallet {
             .accounts
             .iter_mut()
             .find(|account| account.wallet_id == wallet_id && account.identity == identity)
-            .ok_or("Unknown wallet")?;
+            .ok_or("Unknown account")?;
         let (encrypted, renamed) = self
             .unlocked
             .get_mut(wallet_id)
-            .ok_or("Unlock signing with the profile password first")?
+            .ok_or("Unlock signing with the wallet password first")?
             .signer()?
             .prepare_account_rename(identity, name.trim().into())?;
         account.name = renamed.name.clone();
@@ -765,9 +765,9 @@ impl Wallet {
             .wallets
             .iter_mut()
             .find(|wallet| wallet.id == wallet_id)
-            .ok_or("Unknown profile")?;
+            .ok_or("Unknown wallet")?;
         let published_help =
-            "Wallet renamed in the encrypted profile file. Unlock signing with the profile password to reload it";
+            "Account renamed in the encrypted wallet file. Unlock signing with the wallet password to reload it";
         if let Err(error) = storage::replace_wallet_file(&self.directory, info, &encrypted) {
             if self
                 .read_wallet_file(wallet_id)

@@ -23,7 +23,7 @@ pub async fn wallet_open(
 ) -> Result<(), String> {
     authorized(window.label(), &["main", "wallet"])?;
     if !["connect", "settings"].contains(&page.as_str()) {
-        return Err("Unknown wallet page".into());
+        return Err("Unknown account page".into());
     }
     if let Ok(mut w) = state.wallet() {
         w.page = page;
@@ -124,9 +124,13 @@ pub fn wallet_generate_seed(window: Webview) -> Result<SeedPreview, String> {
 }
 
 #[tauri::command]
-pub fn wallet_preview_seed(window: Webview, seed: String) -> Result<String, String> {
+pub fn wallet_preview_seed(
+    window: Webview,
+    seed: Option<String>,
+    seed_phrase: Option<String>,
+) -> Result<String, String> {
     wallet_only(&window)?;
-    protected_seed(Zeroizing::new(seed))?
+    resolve_seed(seed.map(Zeroizing::new), seed_phrase.map(Zeroizing::new))?
         .with_read(|bytes| Ok(keys::identity(&keys::public_key(bytes)?)))
 }
 
@@ -291,7 +295,7 @@ pub async fn wallet_import_wallet(
         if decision != rfd::MessageDialogResult::Ok
             && decision != rfd::MessageDialogResult::Custom(confirm.into())
         {
-            return Err("Profile import cancelled".into());
+            return Err("Wallet import cancelled".into());
         }
         state.wallet()?.check_signer_generation(generation)?;
     }
@@ -395,7 +399,7 @@ pub async fn wallet_remove_wallet(
         )
     };
     let expected_hash = if let Some(unlock) = unlock {
-        let password = password.ok_or("Enter this profile's password")?;
+        let password = password.ok_or("Enter this wallet's password")?;
         Some(password_work(move || Ok(unlock.unlock(&password)?.into_hash())).await?)
     } else {
         None
@@ -447,13 +451,13 @@ pub async fn wallet_show_wallet_file(
         let path = storage::managed_wallet_path(&w.directory, w.wallet_info(&wallet_id)?)?;
         if !path
             .try_exists()
-            .map_err(|error| format!("Could not locate profile file: {error}"))?
+            .map_err(|error| format!("Could not locate encrypted file: {error}"))?
         {
             emit(&app, &w);
             return Err(if signed_in {
-                "Profile file is missing. Choose Restore from backup…".into()
+                "Wallet file is missing. Choose Restore from backup…".into()
             } else {
-                "Profile file is missing.".into()
+                "Wallet file is missing.".into()
             });
         }
         path
@@ -467,10 +471,10 @@ pub async fn wallet_show_wallet_file(
                 .output()
         })
         .await
-        .map_err(|error| format!("Could not show profile file in Finder: {error}"))?
-        .map_err(|error| format!("Could not show profile file in Finder: {error}"))?;
+        .map_err(|error| format!("Could not show encrypted file in Finder: {error}"))?
+        .map_err(|error| format!("Could not show encrypted file in Finder: {error}"))?;
         if !shown.status.success() {
-            return Err("Could not show profile file in Finder".into());
+            return Err("Could not show encrypted file in Finder".into());
         }
         Ok(())
     }
@@ -478,7 +482,7 @@ pub async fn wallet_show_wallet_file(
     {
         app.opener()
             .reveal_item_in_dir(path)
-            .map_err(|error| format!("Could not show profile file: {error}"))
+            .map_err(|error| format!("Could not show encrypted file: {error}"))
     }
 }
 #[tauri::command]
@@ -703,7 +707,7 @@ async fn unlock_for_edit(
             return Ok(w.signer_generation);
         }
     }
-    let password = password.ok_or("Profile password is required")?;
+    let password = password.ok_or("Wallet password is required")?;
     let (_, generation) =
         authenticate_for_management(app, state, wallet_id, password, None).await?;
     Ok(generation)
@@ -839,7 +843,7 @@ pub async fn wallet_backup_seed(
             .accounts
             .iter()
             .find(|a| a.identity == identity && a.wallet_id == wallet_id && !a.watch_only)
-            .ok_or("This wallet has no saved seed")?
+            .ok_or("This account has no saved seed")?
             .clone();
         (
             account,
@@ -929,7 +933,7 @@ pub async fn wallet_save_backup_copy(
         )
     };
     if let Some(unlock) = unlock {
-        let password = password.ok_or("Enter this profile's password")?;
+        let password = password.ok_or("Enter this wallet's password")?;
         expected_hash = password_work(move || Ok(unlock.unlock(&password)?.into_hash())).await?;
     }
     {

@@ -8,9 +8,9 @@
 
 ## Why desktop?
 
-| Built-in wallet | Encrypted profiles | Transaction review |
+| Built-in wallet | Encrypted wallets | Transaction review |
 | --- | --- | --- |
-| Create a Qubic wallet or import one you already use. | Keep multiple wallets together in a password-protected profile. | Review each transaction before the app signs it on your device. |
+| Create a Qubic wallet or import one you already use. | Keep multiple accounts in one password-protected wallet. | Review each transaction before the app signs it on your device. |
 
 ## Install on desktop
 
@@ -34,14 +34,14 @@ You can also [open QubicSwap in your browser](https://qubicswap.com/) and connec
 <details>
 <summary>Can I bring my existing wallet to desktop?</summary>
 
-Choose **Import a profile** in the desktop app. You can use a Qubic seed, an encrypted `.qubic-wallet` or `.qubic-vault` backup, or a supported Qubic.NET v2 `.dat` file.
+Choose **Use an existing wallet** in the desktop app. You can use a Qubic seed, a MetaMask recovery phrase for your first Qubic account, an encrypted `.qubic-wallet` or `.qubic-vault` backup, or a supported Qubic.NET v2 `.dat` file.
 
 </details>
 
 <details>
-<summary>How do I move my profile to another computer?</summary>
+<summary>How do I move my wallet to another computer?</summary>
 
-In the profile picker, choose **Manage** and then **Save backup copy**. Import the encrypted file on your other computer with the password you used when saving the backup.
+In the wallet picker, choose **Manage** and then **Save backup copy**. Import the encrypted file on your other computer with the password you used when saving the backup.
 
 </details>
 

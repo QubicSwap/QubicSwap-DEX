@@ -378,7 +378,7 @@ fn write_at(
                 .map(|bytes| crate::storage::ciphertext_hash(&bytes) == expected_hash);
             if !matches!(unchanged, Ok(true)) {
                 let _ = fs::remove_file(&output);
-                return Err("The profile file changed or is unavailable. Enter its password again before saving.".into());
+                return Err("The wallet file changed or is unavailable. Enter its password again before saving.".into());
             }
         }
         if let Err(error) = fs::rename(&output, destination) {

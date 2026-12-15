@@ -167,7 +167,7 @@ fn decrypt(
         Aes256Gcm::new_from_slice(key)
             .map_err(|_| "Invalid key")?
             .decrypt_in_place_detached(Nonce::from_slice(iv), aad, plain, Tag::from_slice(tag))
-            .map_err(|_| "Wrong password or corrupt profile file".into())
+            .map_err(|_| "Wrong password or corrupt wallet file".into())
     })?;
     Ok(plain)
 }
@@ -198,7 +198,7 @@ fn encrypt(
 
 fn decrypt_v3(data: &[u8], key: &[u8]) -> Result<ProtectedBytes, String> {
     if data.len() < 61 || data[0] != 3 {
-        return Err("Truncated v3 profile file".into());
+        return Err("Truncated v3 wallet file".into());
     }
     decrypt(key, &data[33..45], &data[61..], &data[45..61], &[3])
 }
@@ -325,7 +325,7 @@ fn account(details: &Map<String, Value>) -> Result<Account, String> {
     let identity = details
         .get("publicId")
         .and_then(Value::as_str)
-        .ok_or("Missing wallet identity")?
+        .ok_or("Missing account identity")?
         .to_owned();
     keys::decode_identity(&identity)?;
     Ok(Account {
@@ -341,7 +341,7 @@ fn account(details: &Map<String, Value>) -> Result<Account, String> {
 fn validate_seed(identity: &str, seed: &mut ProtectedBytes) -> Result<(), String> {
     seed.with_read(|seed| {
         if keys::identity(&keys::public_key(seed)?) != identity {
-            return Err("Wallet seed does not match its public identity".into());
+            return Err("Account seed does not match its public identity".into());
         }
         Ok(())
     })
@@ -352,7 +352,7 @@ fn validate_payload(payload: &Payload<'_>) -> Result<Vec<Account>, String> {
     for entry in &payload.seeds {
         let account = account(&entry.details)?;
         if !account.watch_only {
-            decode_seed(entry.secret.ok_or("Missing wallet seed")?, &mut scratch)?;
+            decode_seed(entry.secret.ok_or("Missing account seed")?, &mut scratch)?;
             validate_seed(&account.identity, &mut scratch)?;
             scratch.with_write(|bytes| {
                 bytes.fill(0);
@@ -443,12 +443,12 @@ impl ImportFormat {
             Self::V3 => None,
             Self::OfficialLegacy => Some((
                 "Upgrade older wallet file to v3?",
-                "v3 provides better password protection and preserves your wallets and their addresses. Your original file stays unchanged. Choose Upgrade to v3 to import, then save a v3 backup.",
+                "v3 provides better password protection and preserves your accounts and their addresses. Your original file stays unchanged. Choose Upgrade to v3 to import, then save a v3 backup.",
                 "Upgrade to v3",
             )),
             Self::DotNetV2 => Some((
                 "Import Qubic.NET v2 wallet?",
-                "Import seed accounts and watch-only addresses as wallets in a QubicSwap v3 profile with the same password. Your original file stays unchanged. Contacts, send templates and network-use history are not imported. Save and verify a v3 backup after importing.",
+                "Import seed accounts and watch-only addresses into a QubicSwap v3 wallet with the same password. Your original file stays unchanged. Contacts, send templates and network-use history are not imported. Save and verify a v3 backup after importing.",
                 "Import as v3",
             )),
         }
@@ -481,10 +481,10 @@ pub fn import(data: &[u8], password: &str) -> Result<Unlocked, String> {
 /// Stored wallets are v3. Reject other formats before any password-derived work.
 pub fn unlock(data: &[u8], password: &str) -> Result<Unlocked, String> {
     if data.first() != Some(&3) {
-        return Err("Profile files must use v3 format".into());
+        return Err("Wallet files must use v3 format".into());
     }
     if data.len() < 61 {
-        return Err("Truncated v3 profile file".into());
+        return Err("Truncated v3 wallet file".into());
     }
     let mut secret = derive(password, &data[1..33])?;
     let mut plain = secret.with_read(|key| decrypt_v3(data, key))?;
@@ -500,7 +500,7 @@ pub fn unlock(data: &[u8], password: &str) -> Result<Unlocked, String> {
 
 pub fn new(password: &str, mut seed: ProtectedBytes, name: String) -> Result<Unlocked, String> {
     if password.is_empty() {
-        return Err("Profile password is required".into());
+        return Err("Wallet password is required".into());
     }
     let identity = seed.with_read(|seed| Ok(keys::identity(&keys::public_key(seed)?)))?;
     let account = Account {
@@ -559,12 +559,12 @@ impl Unlocked {
                 .find(|entry| {
                     entry.details.get("publicId").and_then(Value::as_str) == Some(identity)
                 })
-                .ok_or("Unknown wallet")?;
+                .ok_or("Unknown account")?;
             if account(&entry.details)?.watch_only {
-                return Err("Watch-only wallets have no seed".into());
+                return Err("Watch-only accounts have no seed".into());
             }
             let mut seed = ProtectedBytes::allocate(55)?;
-            decode_seed(entry.secret.ok_or("Missing wallet seed")?, &mut seed)?;
+            decode_seed(entry.secret.ok_or("Missing account seed")?, &mut seed)?;
             Ok(seed)
         })?;
         drop(plain);
@@ -617,7 +617,7 @@ impl Unlocked {
         drop(original);
         let salt: [u8; 32] = self.ciphertext[1..33]
             .try_into()
-            .map_err(|_| "Truncated v3 profile file")?;
+            .map_err(|_| "Truncated v3 wallet file")?;
         let data = self.key.with_key(|key| encode_v3(key, &salt, updated))?;
         Ok((data, account))
     }
@@ -637,7 +637,7 @@ impl Unlocked {
             .accounts
             .iter()
             .position(|account| account.identity == identity)
-            .ok_or("Unknown wallet")?;
+            .ok_or("Unknown account")?;
         let mut renamed = self.accounts[index].clone();
         renamed.name = name;
         let mut original = self.plaintext()?;
@@ -652,7 +652,7 @@ impl Unlocked {
         drop(original);
         let salt: [u8; 32] = self.ciphertext[1..33]
             .try_into()
-            .map_err(|_| "Truncated v3 profile file")?;
+            .map_err(|_| "Truncated v3 wallet file")?;
         let data = self.key.with_key(|key| encode_v3(key, &salt, updated))?;
         Ok((data, renamed))
     }
@@ -676,7 +676,7 @@ impl Unlocked {
             .accounts
             .iter()
             .position(|account| account.identity == identity)
-            .ok_or("Unknown wallet")?;
+            .ok_or("Unknown account")?;
         let removed = self.accounts[index].clone();
         let mut original = self.plaintext()?;
         let updated = original.with_read(|plain| {
@@ -688,7 +688,7 @@ impl Unlocked {
         drop(original);
         let salt: [u8; 32] = self.ciphertext[1..33]
             .try_into()
-            .map_err(|_| "Truncated v3 profile file")?;
+            .map_err(|_| "Truncated v3 wallet file")?;
         let data = self.key.with_key(|key| encode_v3(key, &salt, updated))?;
         Ok((data, removed))
     }
@@ -1195,7 +1195,7 @@ mod tests {
         for password in [PASSWORD, "wrong", ""] {
             assert_eq!(
                 unlock(LEGACY, password).err(),
-                Some("Profile files must use v3 format".into())
+                Some("Wallet files must use v3 format".into())
             );
         }
     }

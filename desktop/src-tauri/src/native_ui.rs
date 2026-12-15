@@ -632,28 +632,28 @@ pub async fn confirm_account_removal(
     #[cfg(target_os = "macos")]
     {
         let removed = if account.watch_only {
-            "watch-only wallet"
+            "watch-only account"
         } else {
-            "wallet and its recovery seed"
+            "account and its recovery seed"
         };
         let recovery = if account.watch_only {
             "Watch-only entries contain no recovery seed."
         } else {
             "Keep its recovery seed or an older backup if you may need access again."
         };
-        let warning = format!("Removes this {removed} from the encrypted profile file. Other wallets and the profile password stay unchanged. Existing backups still contain this wallet. {recovery} Its on-chain address and funds are unchanged.");
+        let warning = format!("Removes the {removed} from the encrypted wallet file. Other accounts and the wallet password stay unchanged. Existing backups still contain this account. {recovery} Its on-chain address and funds are unchanged.");
         match macos::dialog(
             window,
             serde_json::json!({
-                "title": "Remove wallet?",
-                "context": "Review the wallet and backup consequences",
-                "kind": "Remove wallet",
+                "title": "Remove account?",
+                "context": "Review the account and backup consequences",
+                "kind": "Remove account",
                 "password": false,
                 "profileFilePath": file_path.to_str(),
                 "fields": [
-                    {"label": "Profile", "value": wallet_name},
+                    {"label": "Wallet", "value": wallet_name},
                     {"label": "Encrypted file", "value": file_name},
-                    {"label": "Wallet", "value": account.name},
+                    {"label": "Account", "value": account.name},
                     {"label": "Identity", "value": account.identity},
                     {"label": "What happens", "value": warning},
                 ],
@@ -665,7 +665,7 @@ pub async fn confirm_account_removal(
         {
             macos::DialogResult::Accepted(None) => Ok(true),
             macos::DialogResult::Accepted(Some(_)) => {
-                Err("Unexpected password in wallet removal".into())
+                Err("Unexpected password in account removal".into())
             }
             macos::DialogResult::Cancelled => Ok(false),
         }
@@ -688,9 +688,9 @@ pub async fn confirm_wallet_removal(
     #[cfg(target_os = "macos")]
     {
         let warning = if delete_file {
-            "Removes this profile and deletes the encrypted file below. To restore access, you need an up-to-date backup and its password or your Qubic seeds."
+            "Removes this wallet and deletes the encrypted file below. To restore access, you need an up-to-date backup and its password or your Qubic seeds."
         } else {
-            "Removes this profile from QubicSwap. Any encrypted file stays in place."
+            "Removes this wallet from QubicSwap. Any encrypted file stays in place."
         };
         let action = if delete_file {
             "Remove and delete file"
@@ -698,9 +698,9 @@ pub async fn confirm_wallet_removal(
             "Remove from QubicSwap"
         };
         let mut fields = vec![
-            serde_json::json!({"label": "Profile", "value": name}),
+            serde_json::json!({"label": "Wallet", "value": name}),
             serde_json::json!({"label": "Encrypted file", "value": file_name}),
-            serde_json::json!({"label": "Wallets removed", "value": accounts.len().to_string()}),
+            serde_json::json!({"label": "Accounts removed", "value": accounts.len().to_string()}),
             serde_json::json!({"label": "What happens", "value": warning}),
         ];
         fields.extend(accounts.iter().map(|a| {
@@ -711,8 +711,8 @@ pub async fn confirm_wallet_removal(
         match macos::dialog(
             window,
             serde_json::json!({
-                "title": "Remove profile?",
-                "context": "Review the encrypted file and wallets below",
+                "title": "Remove wallet?",
+                "context": "Review the encrypted file and accounts below",
                 "kind": action,
                 "password": false,
                 "fields": fields,
@@ -724,7 +724,7 @@ pub async fn confirm_wallet_removal(
         {
             macos::DialogResult::Accepted(None) => Ok(true),
             macos::DialogResult::Accepted(Some(_)) => {
-                Err("Unexpected password in profile removal".into())
+                Err("Unexpected password in wallet removal".into())
             }
             macos::DialogResult::Cancelled => Ok(false),
         }
