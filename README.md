@@ -34,7 +34,7 @@ You can also [open QubicSwap in your browser](https://qubicswap.com/) and connec
 <details>
 <summary>Can I bring my existing wallet to desktop?</summary>
 
-Choose **Use an existing wallet** in the desktop app. You can use a Qubic seed, a MetaMask recovery phrase for your first Qubic account, an encrypted `.qubic-wallet` or `.qubic-vault` backup, or a supported Qubic.NET v2 `.dat` file.
+Choose **Use an existing wallet** in the desktop app. You can use a 55-letter Qubic seed, an encrypted `.qubic-wallet` or `.qubic-vault` backup, or a supported Qubic.NET v2 `.dat` file.
 
 </details>
 

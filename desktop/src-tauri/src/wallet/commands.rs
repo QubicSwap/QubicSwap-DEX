@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::chain_review::{check_ipo, fresh_tick};
-use crate::seed_phrase;
 
 #[tauri::command]
 pub fn wallet_status(window: Webview, state: State<WalletState>) -> Result<Status, String> {
@@ -100,17 +99,6 @@ fn protected_seed(seed: Zeroizing<String>) -> Result<ProtectedBytes, String> {
     ProtectedBytes::from_slice(seed.as_bytes())
 }
 
-fn resolve_seed(
-    seed: Option<Zeroizing<String>>,
-    seed_phrase: Option<Zeroizing<String>>,
-) -> Result<ProtectedBytes, String> {
-    match (seed, seed_phrase) {
-        (Some(seed), None) => protected_seed(seed),
-        (None, Some(phrase)) => seed_phrase::first_qubic_seed(&phrase),
-        _ => Err("Provide either a Qubic seed or a 12- or 24-word seed phrase".into()),
-    }
-}
-
 #[tauri::command]
 pub fn wallet_generate_seed(window: Webview) -> Result<SeedPreview, String> {
     wallet_only(&window)?;
@@ -124,14 +112,10 @@ pub fn wallet_generate_seed(window: Webview) -> Result<SeedPreview, String> {
 }
 
 #[tauri::command]
-pub fn wallet_preview_seed(
-    window: Webview,
-    seed: Option<String>,
-    seed_phrase: Option<String>,
-) -> Result<String, String> {
+pub fn wallet_preview_seed(window: Webview, seed: String) -> Result<String, String> {
+    let seed = Zeroizing::new(seed);
     wallet_only(&window)?;
-    resolve_seed(seed.map(Zeroizing::new), seed_phrase.map(Zeroizing::new))?
-        .with_read(|bytes| Ok(keys::identity(&keys::public_key(bytes)?)))
+    protected_seed(seed)?.with_read(|bytes| Ok(keys::identity(&keys::public_key(bytes)?)))
 }
 
 #[derive(Serialize)]
@@ -234,11 +218,10 @@ pub async fn wallet_create_wallet(
     state: State<'_, WalletState>,
     name: String,
     password: String,
-    seed: Option<String>,
-    seed_phrase: Option<String>,
+    seed: String,
     accept_weak_password: Option<bool>,
 ) -> Result<Status, String> {
-    let (seed, seed_phrase) = (seed.map(Zeroizing::new), seed_phrase.map(Zeroizing::new));
+    let seed = Zeroizing::new(seed);
     wallet_only(&window)?;
     let password = Zeroizing::new(password);
     let _interaction = native_ui::interaction()?;
@@ -248,7 +231,7 @@ pub async fn wallet_create_wallet(
         w.signer_generation
     };
     ensure_name(&name)?;
-    let seed = resolve_seed(seed, seed_phrase)?;
+    let seed = protected_seed(seed)?;
     let unlocked =
         password_work(move || create_profile(&password, seed, accept_weak_password)).await?;
     let mut w = state.wallet()?;
@@ -720,13 +703,12 @@ pub async fn wallet_create_account(
     state: State<'_, WalletState>,
     wallet_id: String,
     name: String,
-    seed: Option<String>,
-    seed_phrase: Option<String>,
+    seed: String,
     password: Option<String>,
 ) -> Result<Status, String> {
-    let (seed, seed_phrase) = (seed.map(Zeroizing::new), seed_phrase.map(Zeroizing::new));
+    let seed = Zeroizing::new(seed);
     wallet_only(&window)?;
-    let seed = resolve_seed(seed, seed_phrase)?;
+    let seed = protected_seed(seed)?;
     let _interaction = native_ui::interaction()?;
     ensure_name(&name)?;
     let generation = unlock_for_edit(&app, &state, &wallet_id, password).await?;

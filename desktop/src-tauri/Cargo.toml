@@ -20,8 +20,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 base64 = "0.22"
 zeroize = { version = "1", features = ["derive"] }
-bip39 = { version = "3.0.0", default-features = false, features = ["zeroize"] }
-bip32 = { version = "0.6.0", default-features = false, features = ["secp256k1"] }
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "zeroize"] }
 # Enable key schedule wiping in the AES backend used by aes-gcm.
 aes = { version = "0.8", features = ["zeroize"] }

@@ -9,7 +9,6 @@ mod keys;
 mod lifecycle;
 mod native_ui;
 mod secure_memory;
-mod seed_phrase;
 mod storage;
 mod transaction;
 mod wallet;
