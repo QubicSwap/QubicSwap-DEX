@@ -244,8 +244,7 @@ fn ensure_name(value: &str) -> Result<(), String> {
         Ok(())
     }
 }
-pub(crate) const NEW_PASSWORD_ERROR: &str =
-    "Use a stronger password: several unrelated words or a long random password";
+pub(crate) const NEW_PASSWORD_ERROR: &str = "Try several unrelated words.";
 
 /// Only profile creation and password changes can opt in to a weak password.
 fn ensure_new_password(password: &str, accept_weak_password: Option<bool>) -> Result<(), String> {

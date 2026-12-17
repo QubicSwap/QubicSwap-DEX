@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::chain_review::{check_ipo, fresh_tick};
+use zxcvbn::feedback::Warning;
 
 #[tauri::command]
 pub fn wallet_status(window: Webview, state: State<WalletState>) -> Result<Status, String> {
@@ -132,7 +133,15 @@ impl PasswordStrength {
         let feedback = estimate.feedback().and_then(|feedback| {
             feedback
                 .warning()
-                .map(|warning| warning.to_string())
+                .map(|warning| match warning {
+                    Warning::SequencesLikeAbcAreEasyToGuess => {
+                        "Sequences like 123 are easy to guess.".into()
+                    }
+                    Warning::RepeatsLikeAbcAbcAreOnlySlightlyHarderToGuess => {
+                        "Repeated patterns are easy to guess.".into()
+                    }
+                    _ => warning.to_string(),
+                })
                 .or_else(|| feedback.suggestions().first().map(ToString::to_string))
         });
         Self {

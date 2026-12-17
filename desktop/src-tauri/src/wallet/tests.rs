@@ -2472,6 +2472,10 @@ fn new_password_policy_and_feedback_agree_on_the_strength_threshold() {
         serde_json::to_value(PasswordStrength::estimate(password)).unwrap(),
         serde_json::json!({ "score": 3, "strong": false, "feedback": NEW_PASSWORD_ERROR })
     );
+    assert_eq!(
+        serde_json::to_value(PasswordStrength::estimate("bcdefghijk")).unwrap()["feedback"],
+        "Sequences like 123 are easy to guess."
+    );
     assert!(ensure_new_password("F6!z9Kn#L0Pq8&W2t4M", None).is_ok());
 }
 #[test]
