@@ -3,6 +3,11 @@ impl Wallet {
     fn unlock_saved_wallet(&self, wallet_id: &str, password: &str) -> Result<Unlocked, String> {
         self.saved_wallet_file(wallet_id)?.unlock(password)
     }
+    fn idle_two_minutes(&mut self, wallet_id: &str) {
+        let signer = self.unlocked.get_mut(wallet_id).unwrap();
+        signer.timeout = SigningTimeout::TwoMinutes;
+        signer.last_used = Instant::now() - Duration::from_secs(120);
+    }
     fn connect_for_test(&mut self, wallet_id: &str, password: &str) -> Result<(), String> {
         self.signed_out()?;
         let authenticated = self.begin_wallet_unlock(wallet_id)?.unlock(password)?;
@@ -375,8 +380,7 @@ fn draft_review_outlives_idle_keys_and_requires_unlock_after_confirmation() {
     let active = wallet.active_selection();
     let generation = wallet.signer_generation;
     pending_draft(&mut wallet, "draft");
-    wallet.unlocked.get_mut(&wallet_id).unwrap().last_used =
-        Instant::now() - DEFAULT_SIGNER_IDLE - Duration::from_secs(1);
+    wallet.idle_two_minutes(&wallet_id);
     assert!(wallet.review("draft", generation).is_ok());
     assert!(wallet.approval("draft", generation).is_err());
     assert!(wallet.expire_signers(Instant::now()));
@@ -414,8 +418,7 @@ fn fixed_tick_expiry_at_confirmation_revokes_before_the_idle_worker_runs() {
     pending_review(&mut wallet, "fixed-tick");
     let (response, receiver) = oneshot::channel();
     wallet.pending.as_mut().unwrap().response = response;
-    wallet.unlocked.get_mut(&wallet_id).unwrap().last_used =
-        Instant::now() - DEFAULT_SIGNER_IDLE - Duration::from_secs(1);
+    wallet.idle_two_minutes(&wallet_id);
 
     assert_eq!(
         wallet.confirm_review("fixed-tick", generation),
@@ -540,7 +543,7 @@ fn native_review_expires_without_renewing_the_signer() {
     let wallet_id = wallet.data.as_ref().unwrap().wallets[0].id.clone();
     pending_review(&mut wallet, "review");
     let generation = wallet.signer_generation;
-    wallet.unlocked.get_mut(&wallet_id).unwrap().last_used = Instant::now() - DEFAULT_SIGNER_IDLE;
+    wallet.idle_two_minutes(&wallet_id);
     let expired = wallet.unlocked[&wallet_id].last_used;
     assert!(wallet.approval("review", generation).is_err());
     assert_eq!(wallet.unlocked[&wallet_id].last_used, expired);
@@ -577,7 +580,7 @@ fn edited_seed_persistence_keeps_the_final_address_and_refuses_expired_signers()
         })
         .unwrap();
     let saved = fs::read(directory.join("settings.json")).unwrap();
-    wallet.unlocked.get_mut(&wallet_id).unwrap().last_used = Instant::now() - DEFAULT_SIGNER_IDLE;
+    wallet.idle_two_minutes(&wallet_id);
     assert!(wallet
         .add_seed(
             wallet_id,
@@ -1024,7 +1027,7 @@ fn account_rename_rejects_invalid_names_accounts_and_unavailable_authority_witho
         .is_err());
     wallet.profile_id = Some(target.id.clone());
     assert_eq!(wallet.unlocked[&target.id].last_used, deadline);
-    wallet.unlocked.get_mut(&target.id).unwrap().last_used = Instant::now() - DEFAULT_SIGNER_IDLE;
+    wallet.idle_two_minutes(&target.id);
     let expired = wallet.unlocked[&target.id].last_used;
     assert!(wallet
         .rename_account(&target.id, &identity, "Name".into())
@@ -2115,7 +2118,7 @@ fn password_connect_installs_signer_and_disconnect_cancels_signing() {
 fn signing_timeouts_expire_at_the_selected_boundary() {
     let mut w = local_wallet();
     let wallet_id = w.data.as_ref().unwrap().wallets[0].id.clone();
-    assert_eq!(w.status().signing_timeout, SigningTimeout::TwoMinutes);
+    assert_eq!(w.status().signing_timeout, SigningTimeout::NoInactivityLock);
     for (option, seconds) in [
         ("twoMinutes", 120),
         ("fiveMinutes", 300),
@@ -2149,6 +2152,18 @@ fn signing_timeouts_expire_at_the_selected_boundary() {
         assert_eq!(w.status().signing_timeout, timeout);
     }
     assert!(serde_json::from_value::<SigningTimeout>("oneWeek".into()).is_err());
+    assert_eq!(
+        Wallet::load(w.directory.clone())
+            .unwrap()
+            .status()
+            .signing_timeout,
+        SigningTimeout::NoInactivityLock
+    );
+    w.disconnect();
+    assert_eq!(w.status().signing_timeout, SigningTimeout::NoInactivityLock);
+    w.connect_for_test(&wallet_id, "synthetic-wallet-password")
+        .unwrap();
+    assert_eq!(w.status().signing_timeout, SigningTimeout::NoInactivityLock);
     fs::remove_dir_all(w.directory).unwrap();
 }
 
@@ -2235,7 +2250,7 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     w.disconnect();
     let authenticated = w.begin_wallet_unlock(&wallet_id).unwrap();
     assert!(authenticated.unlock("wrong-password").is_err());
-    assert_eq!(w.status().signing_timeout, SigningTimeout::TwoMinutes);
+    assert_eq!(w.status().signing_timeout, SigningTimeout::NoInactivityLock);
     let authenticated = w
         .begin_wallet_unlock(&wallet_id)
         .unwrap()
@@ -2280,17 +2295,6 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     assert!(w.status().connected);
     assert!(w.unlocked.is_empty());
     assert_eq!(w.status().signing_timeout, no_lock);
-    assert_eq!(
-        Wallet::load(w.directory.clone())
-            .unwrap()
-            .status()
-            .signing_timeout,
-        SigningTimeout::TwoMinutes
-    );
-    w.disconnect();
-    w.connect_for_test(&wallet_id, "synthetic-wallet-password")
-        .unwrap();
-    assert_eq!(w.status().signing_timeout, SigningTimeout::TwoMinutes);
     fs::remove_dir_all(w.directory).unwrap();
 }
 
@@ -2388,7 +2392,7 @@ fn pending_transaction_unlock_requires_native_choice_to_change_the_signing_timeo
         .unwrap_err()
         .contains("Change the signing timeout in Settings"));
     assert!(w.unlocked.is_empty());
-    assert_eq!(w.status().signing_timeout, SigningTimeout::TwoMinutes);
+    assert_eq!(w.status().signing_timeout, SigningTimeout::NoInactivityLock);
     assert_eq!(w.signer_generation, generation);
     let authenticated = w
         .begin_wallet_unlock(&wallet_id)

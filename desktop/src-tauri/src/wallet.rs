@@ -123,18 +123,17 @@ impl Pending {
         Ok(bytes)
     }
 }
-const DEFAULT_SIGNER_IDLE: Duration = Duration::from_secs(120);
 const SIGNER_IDLE_ERROR: &str = "Wallet locked after inactivity";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SigningTimeout {
     EachTransaction,
-    #[default]
     TwoMinutes,
     FiveMinutes,
     ThirtyMinutes,
     TwentyFourHours,
+    #[default]
     NoInactivityLock,
 }
 
@@ -146,7 +145,7 @@ enum UnlockTimeout {
 impl SigningTimeout {
     fn duration(self) -> Option<Duration> {
         match self {
-            Self::TwoMinutes => Some(DEFAULT_SIGNER_IDLE),
+            Self::TwoMinutes => Some(Duration::from_secs(120)),
             Self::FiveMinutes => Some(Duration::from_secs(5 * 60)),
             Self::ThirtyMinutes => Some(Duration::from_secs(30 * 60)),
             Self::TwentyFourHours => Some(Duration::from_secs(24 * 60 * 60)),
