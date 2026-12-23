@@ -273,6 +273,7 @@ impl Review {
                 ("Switch Contract".into(), String::new(), "Switch".into())
             }
             IpoBid => {
+                let contract = summary.contract_index.ok_or("Missing IPO contract")?;
                 row(
                     "Maximum price per share",
                     qty("IPO bid price (QU)", "QUBIC")?,
@@ -289,7 +290,11 @@ impl Review {
                     row("Transaction amount", amount_qu("QUBIC"));
                 }
                 attached_shown = true;
-                ("Place bid".into(), "IPO bid".into(), "Place bid".into())
+                (
+                    "Place bid".into(),
+                    format!("IPO bid · Contract #{contract}"),
+                    "Place bid".into(),
+                )
             }
             CreateQSwapPool => {
                 let asset = field("Asset")?;

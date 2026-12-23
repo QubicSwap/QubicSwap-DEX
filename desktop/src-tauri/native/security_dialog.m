@@ -1159,6 +1159,7 @@ static NSView *QSReviewDivider(NSView *parent) {
             if (feeBearing && [terms[@"Amount (QU)"] isEqualToString:@"100"]) fee = quantity(@"Amount (QU)", @"QUBIC");
         } else if ([kind isEqualToString:@"IPO bid"]) {
             self.heading.stringValue = @"Place bid";
+            headline = [NSString stringWithFormat:@"IPO bid · Contract #%@", config[@"contractIndex"]];
             confirmTitle = @"Place bid";
             number(@"Maximum price per share", @"IPO bid price (QU)", @"QUBIC"); number(@"Number of shares", @"IPO shares", @"");
             NSDecimalNumber *cost = [[NSDecimalNumber decimalNumberWithString:terms[@"IPO bid price (QU)"]] decimalNumberByMultiplyingBy:[NSDecimalNumber decimalNumberWithString:terms[@"IPO shares"]]];
