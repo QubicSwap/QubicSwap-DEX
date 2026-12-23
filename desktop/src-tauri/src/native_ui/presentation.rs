@@ -1,5 +1,6 @@
 //! Public review terms shared by the Win32 and GTK transaction cards.
 
+use super::{grouped, offer::Offer};
 use crate::transaction::{Kind, Summary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,6 @@ impl Side {
 pub(super) struct SwapIssuer {
     pub label: String,
     pub address: String,
-    pub expanded: std::cell::Cell<bool>,
 }
 
 pub(super) struct Review {
@@ -29,6 +29,8 @@ pub(super) struct Review {
     pub side: Option<Side>,
     pub ipo_badge: Option<String>,
     pub swap_issuer: Option<SwapIssuer>,
+    pub offer: Option<Offer>,
+    pub expanded: std::cell::Cell<Option<usize>>,
     pub issuer: Option<super::OrderIssuer>,
     /// `None` until Rust has the indexer answer for a QX order.
     pub listing: std::cell::Cell<Option<super::Listing>>,
@@ -38,18 +40,6 @@ pub(super) struct Review {
     pub cancel: &'static str,
     pub confirm: String,
     pub fee: Option<String>,
-}
-
-fn grouped(number: u128) -> String {
-    let digits = number.to_string();
-    let mut output = String::new();
-    for (index, digit) in digits.bytes().enumerate() {
-        if index != 0 && (digits.len() - index) % 3 == 0 {
-            output.push(',');
-        }
-        output.push(char::from(digit));
-    }
-    output
 }
 
 fn quantity(number: u128, symbol: &str) -> String {
@@ -106,10 +96,7 @@ impl Review {
         let mut issuer_asset = None;
         let mut title_case = false;
         let mut footer_divider = true;
-        let escrow = matches!(
-            kind,
-            CreateEscrowOffer | AcceptEscrowOffer | MakeEscrowOfferPublic | CancelEscrowOffer
-        );
+        let offer = super::offer::review(summary)?;
 
         let (title, headline, confirm) = match kind {
             PlaceAskOrder | PlaceBidOrder | CancelAskOrder | CancelBidOrder => {
@@ -335,60 +322,18 @@ impl Review {
                     format!("Issue {asset}"),
                 )
             }
-            CreateEscrowOffer => {
-                let recipient = field("Acceptor (zero identity means public)")?;
-                let public =
-                    recipient == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB";
-                for (side, label) in [("Requested", "You receive"), ("Provided", "You provide")] {
-                    let count = number(&format!("{side} assets"))?;
-                    let qu = number(&format!("{side} QU"))?;
-                    let mut quantities = Vec::new();
-                    if count == 0 || qu != 0 {
-                        quantities.push(quantity(qu, "QUS"));
-                    }
-                    for index in 1..=count {
-                        let key = format!("{side} asset {index}");
-                        quantities.push(qty(&format!("{key} units"), field(&key)?)?);
-                    }
-                    row(label, quantities.join(" + "));
-                }
-                if !public {
-                    row("Recipient", recipient.into());
-                }
-                (
-                    "Review offer".into(),
-                    if public {
-                        "Public Escrow offer"
-                    } else {
-                        "Private Escrow offer"
-                    }
-                    .into(),
-                    "Create offer".into(),
-                )
-            }
+            CreateEscrowOffer => ("Review offer".into(), String::new(), "Create offer".into()),
             AcceptEscrowOffer | MakeEscrowOfferPublic | CancelEscrowOffer => {
                 let index = field("Deal index")?;
-                for field in &summary.fields {
-                    let label = field.label.as_str();
-                    let trade_amount = [
-                        "You provide ",
-                        "You receive ",
-                        "Offer provides ",
-                        "Offer requests ",
-                    ]
-                    .iter()
-                    .any(|prefix| label.starts_with(prefix))
-                        && !label.ends_with(" issuer");
-                    if trade_amount
-                        || matches!(label, "Offer maker" | "Offer recipient")
-                        || label.contains("fee")
-                    {
-                        let value = field
-                            .value
-                            .parse::<u128>()
-                            .map_or_else(|_| field.value.clone(), grouped);
-                        row(label.strip_suffix(" (raw units)").unwrap_or(label), value);
-                    }
+                if kind == AcceptEscrowOffer {
+                    row(
+                        "Settlement fee",
+                        field("Token and QU settlement fee")?.into(),
+                    );
+                    row(
+                        "Share execution fees",
+                        qty("Share execution fees (QU)", "QUS")?,
+                    );
                 }
                 let (title, confirm) = match kind {
                     AcceptEscrowOffer => (format!("Accept offer #{index}"), "Proceed"),
@@ -399,7 +344,7 @@ impl Review {
             }
         };
         if !attached_shown && fee.is_none() && amount != 0 {
-            if escrow {
+            if offer.is_some() {
                 row("QU sent (trade amount and fees)", amount_qu("QUS"));
             } else {
                 row("Transaction amount", amount_qu("QUBIC"));
@@ -418,7 +363,6 @@ impl Review {
                 swap_issuer = Some(SwapIssuer {
                     label: format!("{asset} issuer"),
                     address: address.into(),
-                    expanded: Default::default(),
                 });
             }
         }
@@ -435,6 +379,8 @@ impl Review {
             side,
             ipo_badge,
             swap_issuer,
+            offer,
+            expanded: Default::default(),
             issuer: super::order_issuer(summary)?,
             listing: Default::default(),
             rows,
@@ -475,7 +421,11 @@ mod tests {
                 .ipo_badge
                 .as_deref()
                 .unwrap_or_else(|| review.side.map_or("", Side::label)),
-            review.rows,
+            if let Some(offer) = review.offer {
+                json!([offer, review.rows])
+            } else {
+                json!(review.rows)
+            },
             review.divider,
             review.footer_divider,
             review.cancel,
@@ -566,11 +516,30 @@ mod tests {
                     issuer.address,
                     "BZBQFLLBNCXEMGLOBHUVFTLUPLVCPQUASSILFABOFFBCADQSSUPNWLZBQEXK"
                 );
-                assert!(!issuer.expanded.get());
+                assert_eq!(review.expanded.get(), None);
             } else {
                 assert!(review.swap_issuer.is_none(), "{name}");
             }
             assert_eq!(appkit_terms(name, review), terms, "{name}");
+
+            if summary.kind == Kind::AcceptEscrowOffer {
+                // Issuers belong to slots even when two assets have the same symbol.
+                let other = crate::keys::identity(&[8; 32]);
+                for (slot, issuer) in [(2, other.clone()), (3, crate::keys::identity(&[0; 32]))] {
+                    summary.fields.push(crate::transaction::Field {
+                        label: format!("You receive asset {slot} QMINE (raw units)"),
+                        value: slot.to_string(),
+                    });
+                    summary.fields.push(crate::transaction::Field {
+                        label: format!("You receive asset {slot} issuer"),
+                        value: issuer,
+                    });
+                }
+                let [_, received] = Review::from_summary(&summary).unwrap().offer.unwrap();
+                assert_eq!(received.assets[1].issuer, crate::keys::identity(&[5; 32]));
+                assert_eq!(received.assets[2].issuer, other);
+                assert_eq!(received.assets[3].issuer, "Contract shares");
+            }
 
             if summary.kind == Kind::PlaceAskOrder {
                 // Both commission branches, including a total beyond u64.

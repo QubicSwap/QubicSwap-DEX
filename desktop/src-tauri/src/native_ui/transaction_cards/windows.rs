@@ -462,7 +462,8 @@ impl Dialog {
         self.scroll.set(scroll);
 
         // Only the card and popover are opaque. The rest shows the owned scrim.
-        let body = self.round_region(layout.card, 16, scroll);
+        let list = layout.offer.filter(|list| list.visible < list.height());
+        let body = self.round_region(layout.card, 16, if list.is_some() { 0 } else { scroll });
         if let Some(rect) = layout.picker {
             let panel = self.round_region(
                 Rect::new(rect.x, rect.y + 12, rect.w, rect.h - 12),
@@ -485,11 +486,31 @@ impl Dialog {
                 if item.control == Some(Control::Password) {
                     rect = Rect::new(rect.x + 12, rect.y + 15, rect.w - 24, rect.h - 23);
                 }
+                let offset = match list {
+                    Some(list) if rect.y < list.top() => 0,
+                    Some(list) if !list.contains(rect) => max,
+                    _ => scroll,
+                };
+                if let Some(group) = layout.offer.filter(|group| group.contains(rect)) {
+                    // Clip child windows at the edges of the scrolling asset list.
+                    let top = self.px(group.top()) - self.px(rect.y - offset);
+                    let height = self.px(rect.h);
+                    let region = CreateRectRgn(
+                        0,
+                        top.clamp(0, height),
+                        self.px(rect.w),
+                        (top + self.px(group.visible)).clamp(0, height),
+                    );
+                    if SetWindowRgn(hwnd, region, 0) == 0 {
+                        DeleteObject(region);
+                        return Err(last_error("Could not clip offer row"));
+                    }
+                }
                 if SetWindowPos(
                     hwnd,
                     null_mut(),
                     self.px(rect.x),
-                    self.px(rect.y - scroll),
+                    self.px(rect.y - offset),
                     self.px(rect.w),
                     self.px(rect.h),
                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
@@ -503,12 +524,14 @@ impl Dialog {
             }
         }
         if max > 0 {
+            let (top, page) =
+                list.map_or((0, layout.viewport.h), |list| (list.top(), list.visible));
             let info = SCROLLINFO {
                 cbSize: size_of::<SCROLLINFO>() as u32,
                 fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
                 nMin: 0,
-                nMax: layout.content_height - 1,
-                nPage: layout.viewport.h as u32,
+                nMax: max + page - 1,
+                nPage: page as u32,
                 nPos: scroll,
                 nTrackPos: 0,
             };
@@ -517,9 +540,9 @@ impl Dialog {
                 self.scrollbar,
                 HWND_TOP,
                 self.px(layout.card.w - 13),
-                self.px(8),
+                self.px(top + 8),
                 self.px(12),
-                self.px((layout.viewport.h - 16).max(1)),
+                self.px((page - 16).max(1)),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         } else {
@@ -529,8 +552,18 @@ impl Dialog {
         Ok(())
     }
 
-    unsafe fn scroll_to(&self, rect: Rect) {
-        let visible = self.geometry.borrow().as_ref().unwrap().viewport.h;
+    unsafe fn scroll_to(&self, mut rect: Rect) {
+        let geometry = self.geometry.borrow();
+        let layout = geometry.as_ref().unwrap();
+        let visible = if let Some(list) = layout.offer.filter(|list| list.visible < list.height()) {
+            if !list.contains(rect) {
+                return;
+            }
+            rect.y -= list.top();
+            list.visible
+        } else {
+            layout.viewport.h
+        };
         let scroll = self.scroll.get();
         let next = if rect.h > visible || rect.y < scroll {
             rect.y
@@ -635,7 +668,7 @@ impl Dialog {
             }
             VK_RETURN => match focused {
                 Some(Password) => self.activate(Confirm),
-                Some(control @ (Issuer | ToggleIssuer | CopyIssuer | Clock | Timeout(_))) => {
+                Some(control @ (Issuer | ToggleIssuer(_) | CopyIssuer | Clock | Timeout(_))) => {
                     self.activate(control)
                 }
                 _ => {}
@@ -648,17 +681,23 @@ impl Dialog {
     unsafe fn activate(&self, control: Control) {
         match control {
             Control::Issuer => self.card.open_issuer(),
-            Control::ToggleIssuer => {
-                if let Some(issuer) = self.card.swap_issuer() {
-                    issuer.expanded.set(!issuer.expanded.get());
-                    if let Err(error) = self.layout() {
-                        self.finish(Err(error));
-                    }
+            Control::ToggleIssuer(index) => {
+                self.card.toggle_issuer(index);
+                if let Err(error) = self.layout() {
+                    self.finish(Err(error));
+                } else if let Some(rect) = self.geometry.borrow().as_ref().and_then(|layout| {
+                    layout
+                        .items
+                        .iter()
+                        .find(|item| item.control == Some(Control::CopyIssuer))
+                        .map(|item| item.rect)
+                }) {
+                    self.scroll_to(rect);
                 }
             }
             Control::CopyIssuer => {
-                if let Some(issuer) = self.card.swap_issuer() {
-                    copy_issuer(self.surface, &issuer.address);
+                if let Some(address) = self.card.expanded_issuer() {
+                    copy_issuer(self.surface, address);
                 }
             }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
@@ -765,13 +804,35 @@ impl Dialog {
             fill(dc, &paint.rcPaint, self.card.scrim().0);
         } else if let Ok(layout) = self.geometry.try_borrow() {
             if let Some(layout) = layout.as_ref() {
-                let scroll = self.scroll.get();
+                let scroll = if layout
+                    .offer
+                    .is_some_and(|list| list.visible < list.height())
+                {
+                    0
+                } else {
+                    self.scroll.get()
+                };
                 let border = if matches!(self.card, Card::Password { .. }) {
                     0x2b3742
                 } else {
                     0x2c3237
                 };
                 self.rounded(dc, layout.card, 16, scroll, self.card.background(), border);
+                if let Some(list) = layout.offer {
+                    let saved = SaveDC(dc);
+                    let top = self.px(list.top() - scroll);
+                    IntersectClipRect(
+                        dc,
+                        0,
+                        top,
+                        self.px(layout.card.w),
+                        top + self.px(list.visible),
+                    );
+                    for side in list.sides {
+                        self.rounded(dc, side, 10, self.scroll.get(), 0x181d21, 0x353b41);
+                    }
+                    RestoreDC(dc, saved);
+                }
                 if let Some(item) = layout
                     .items
                     .iter()
@@ -848,6 +909,8 @@ impl Dialog {
         let focused = draw.itemState & ODS_FOCUS != 0;
         let panel = if layout.picker.is_some_and(|picker| item.rect.y >= picker.y) {
             PICKER_BG
+        } else if layout.offer.is_some_and(|list| list.contains(item.rect)) {
+            0x181d21
         } else {
             self.card.background()
         };
@@ -917,7 +980,7 @@ impl Dialog {
                     text_area.right = text_area.left + width;
                     x
                 }
-                Some(Control::ToggleIssuer) => {
+                Some(Control::ToggleIssuer(_)) => {
                     text_area.right -= icon_size + self.px(4);
                     area.right - icon_size
                 }

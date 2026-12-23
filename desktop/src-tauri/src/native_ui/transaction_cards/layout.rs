@@ -1,7 +1,7 @@
 //! Geometry and colors follow the AppKit cards in logical pixels.
 
 use super::Card;
-use crate::native_ui::{presentation::Side, Listing};
+use crate::native_ui::{offer::Offer, presentation::Side, Listing};
 
 pub const TIMEOUTS: [&str; 6] = [
     "Each transaction",
@@ -62,7 +62,7 @@ pub enum Control {
     Password,
     Close,
     Issuer,
-    ToggleIssuer,
+    ToggleIssuer(usize),
     CopyIssuer,
     Cancel,
     Confirm,
@@ -121,7 +121,29 @@ pub struct Item {
     pub icon: Option<Icon>,
 }
 
+// The header, fees and actions stay outside the scrollable offer list.
+#[derive(Clone, Copy, Default)]
+pub struct OfferList {
+    pub sides: [Rect; 2],
+    pub visible: i32,
+}
+
+impl OfferList {
+    pub fn top(self) -> i32 {
+        self.sides[0].y
+    }
+
+    pub fn height(self) -> i32 {
+        self.sides[1].bottom() - self.top()
+    }
+
+    pub fn contains(self, rect: Rect) -> bool {
+        (self.top()..self.sides[1].bottom()).contains(&rect.y)
+    }
+}
+
 pub struct Layout {
+    pub offer: Option<OfferList>,
     pub viewport: Rect,
     pub card: Rect,
     pub picker: Option<Rect>,
@@ -144,9 +166,9 @@ pub fn shift_focus(
             if review.issuer.is_some() {
                 order.push(Issuer);
             }
-            if let Some(issuer) = &review.swap_issuer {
-                order.push(ToggleIssuer);
-                if issuer.expanded.get() {
+            for (index, _) in review.issuers().enumerate() {
+                order.push(ToggleIssuer(index));
+                if review.expanded.get() == Some(index) {
                     order.push(CopyIssuer);
                 }
             }
@@ -236,6 +258,143 @@ impl Items<'_> {
         height
     }
 
+    fn address_panel(&self, address: &str, x: i32, y: i32, inner: i32) -> (String, Font, Rect) {
+        let font = Font {
+            size: 13,
+            bold: false,
+            mono: true,
+        };
+        let text_width = (inner - 56).max(1);
+        let columns = (text_width / (self.measure)("AAAAA ", font, 0).0).clamp(1, 6) as usize;
+        let mut text = String::new();
+        for group in 0..12 {
+            if group > 0 {
+                text.push(if group % columns == 0 { '\n' } else { ' ' });
+            }
+            text.push_str(&address[group * 5..group * 5 + 5]);
+        }
+        let h = (self.measure)(&text, font, text_width).1 + 18;
+        (text, font, Rect::new(x, y, inner, h))
+    }
+
+    fn offer_list(
+        &mut self,
+        sides: &Offer,
+        expanded: Option<usize>,
+        inset: i32,
+        mut y: i32,
+        inner: i32,
+        issuer_panel: &mut Option<(String, Font, Rect)>,
+    ) -> OfferList {
+        let measure = self.measure;
+        let mut list = OfferList::default();
+        let mut index = 0;
+        for (i, side) in sides.iter().enumerate() {
+            let top = y;
+            let left = inset + 13;
+            let right = inset + inner - 13;
+            let (arrow, color) = if i == 0 {
+                ("↗", 0xff8989)
+            } else {
+                ("↙", ISSUER_CYAN)
+            };
+            self.text(
+                arrow,
+                18,
+                true,
+                color,
+                Align::Left,
+                Rect::new(left, y + 6, 22, 24),
+            );
+            self.text(
+                side.title,
+                15,
+                true,
+                WHITE,
+                Align::Left,
+                Rect::new(left + 22, y + 7, inner - 120, 22),
+            );
+            if !side.note.is_empty() {
+                self.text(
+                    side.note,
+                    12,
+                    false,
+                    0xadb5bd,
+                    Align::Right,
+                    Rect::new(right - 70, y + 8, 70, 20),
+                );
+            }
+            y += 33;
+            let symbol_width = side
+                .assets
+                .iter()
+                .map(|asset| measure(&asset.symbol, Font::new(14, false), 0).0 + 6)
+                .max()
+                .unwrap_or(0)
+                .max(74);
+            for asset in &side.assets {
+                self.text(
+                    &asset.symbol,
+                    14,
+                    false,
+                    0xe1e7ec,
+                    Align::Left,
+                    Rect::new(left, y, symbol_width, 24),
+                );
+                let amount_w =
+                    (measure(&asset.amount, Font::new(14, true), 0).0 + 4).min(right - left);
+                let amount_x = right - amount_w;
+                if amount_x < left + symbol_width {
+                    y += 24;
+                }
+                self.text(
+                    &asset.amount,
+                    14,
+                    true,
+                    WHITE,
+                    Align::Right,
+                    Rect::new(amount_x, y, amount_w, 24),
+                );
+                y += 24;
+                if !asset.issuer.is_empty() {
+                    let address = &asset.issuer;
+                    let font = Font {
+                        size: 12,
+                        bold: false,
+                        mono: true,
+                    };
+                    let button_w = measure("AAAAA…AAAAA", font, 0).0 + 30;
+                    let mut x = left + symbol_width;
+                    if x + button_w + 4 > amount_x {
+                        y += 24;
+                        x = left;
+                    }
+                    let rect = Rect::new(x, y - 24, button_w, 24);
+                    if address.len() == 60 {
+                        let open = expanded == Some(index);
+                        let short = format!("{}…{}", &address[..5], &address[55..]);
+                        let button = self.button(Control::ToggleIssuer(index), &short, rect);
+                        button.color = if open { ISSUER_CYAN } else { 0x8ec7ce };
+                        button.font = font;
+                        button.icon = Some(Icon::Chevron(open));
+                        button.hint = Some(format!("{} issuer, {address}", asset.symbol));
+                        if open {
+                            let panel = self.address_panel(address, inset + 7, y + 2, inner - 14);
+                            y = panel.2.bottom() + 4;
+                            *issuer_panel = Some(panel);
+                        }
+                        index += 1;
+                    } else {
+                        self.text(address, 12, false, 0xadb5bd, Align::Left, rect);
+                    }
+                }
+            }
+            list.sides[i] = Rect::new(inset, top, inner, y + 6 - top);
+            y = list.sides[i].bottom() + 10;
+        }
+        list
+    }
+
     fn line(&mut self, x: i32, y: i32, width: i32) {
         self.text("", 1, false, WHITE, Align::Left, Rect::new(x, y, width, 1));
         self.items.last_mut().unwrap().fill = Some(0x3a3e43);
@@ -260,6 +419,7 @@ pub fn arrange(
     // Append optional details last so other controls keep their native slots.
     let mut listing_pill = None;
     let mut issuer_panel = None;
+    let mut offer_list = None;
     let compact = width < 640;
     let (card_width, card_height) = match card {
         Card::Password { profile, .. } => {
@@ -545,6 +705,21 @@ pub fn arrange(
                 }
                 y += 20;
             }
+            if let Some(sides) = &review.offer {
+                let list = out.offer_list(
+                    sides,
+                    review.expanded.get(),
+                    inset,
+                    y,
+                    inner,
+                    &mut issuer_panel,
+                );
+                y = list.sides[1].bottom();
+                if !review.rows.is_empty() {
+                    y += 14;
+                }
+                offer_list = Some(list);
+            }
             let mut layout_issuer = |out: &mut Items<'_>, mut y: i32| {
                 let Some(issuer) = &review.swap_issuer else {
                     return y;
@@ -569,33 +744,19 @@ pub fn arrange(
                     Rect::new(inset, y + (height - label_h) / 2, label_w, label_h),
                 );
                 let button = out.button(
-                    ToggleIssuer,
+                    ToggleIssuer(0),
                     &short,
                     Rect::new(w - inset - width, y, width, height),
                 );
                 button.color = ISSUER_CYAN;
                 button.font = font;
-                button.icon = Some(Icon::Chevron(issuer.expanded.get()));
+                button.icon = Some(Icon::Chevron(review.expanded.get().is_some()));
                 button.hint = Some(format!("{}, {address}", issuer.label));
                 y += height;
-                if issuer.expanded.get() {
-                    let font = Font {
-                        size: 13,
-                        bold: false,
-                        mono: true,
-                    };
-                    let text_width = (inner - 56).max(1);
-                    let columns = (text_width / measure("AAAAA ", font, 0).0).clamp(1, 6) as usize;
-                    let mut text = String::new();
-                    for group in 0..12 {
-                        if group > 0 {
-                            text.push(if group % columns == 0 { '\n' } else { ' ' });
-                        }
-                        text.push_str(&address[group * 5..group * 5 + 5]);
-                    }
-                    let h = measure(&text, font, text_width).1 + 18;
-                    issuer_panel = Some((text, font, Rect::new(inset, y + 8, inner, h)));
-                    y += 8 + h;
+                if review.expanded.get().is_some() {
+                    let panel = out.address_panel(address, inset, y + 8, inner);
+                    y = panel.2.bottom();
+                    issuer_panel = Some(panel);
                 }
                 y + 16
             };
@@ -753,7 +914,13 @@ pub fn arrange(
     let visible = content_height.min(available);
     let centered = (height - card_height.min(available)) / 2;
     let top = centered.min((height - visible - 24).max(0));
+    if let Some(list) = &mut offer_list {
+        let room = list.height() - (content_height - visible);
+        // A very small window still needs to reach the actions by scrolling the entire card.
+        list.visible = if room >= 88 { room } else { list.height() };
+    }
     Layout {
+        offer: offer_list,
         viewport: Rect::new((width - card_width) / 2, top, card_width, visible),
         card: Rect::new(0, 0, card_width, card_height),
         picker,

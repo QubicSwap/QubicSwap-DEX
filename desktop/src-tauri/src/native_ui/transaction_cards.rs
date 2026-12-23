@@ -20,6 +20,22 @@ pub(super) enum Card {
     Review(Review),
 }
 
+impl Review {
+    fn issuers(&self) -> impl Iterator<Item = &str> {
+        self.swap_issuer
+            .iter()
+            .map(|issuer| issuer.address.as_str())
+            .chain(
+                self.offer
+                    .iter()
+                    .flatten()
+                    .flat_map(|side| &side.assets)
+                    .map(|asset| asset.issuer.as_str())
+                    .filter(|id| id.len() == 60),
+            )
+    }
+}
+
 impl Card {
     /// QX order approval waits for the indexer to confirm the asset's status.
     fn ready(&self) -> bool {
@@ -38,11 +54,19 @@ impl Card {
         }
     }
 
-    fn swap_issuer(&self) -> Option<&super::presentation::SwapIssuer> {
-        match self {
-            Card::Review(review) => review.swap_issuer.as_ref(),
-            Card::Password { .. } => None,
+    fn toggle_issuer(&self, index: usize) {
+        if let Card::Review(review) = self {
+            review
+                .expanded
+                .set((review.expanded.get() != Some(index)).then_some(index));
         }
+    }
+
+    fn expanded_issuer(&self) -> Option<&str> {
+        let Card::Review(review) = self else {
+            return None;
+        };
+        review.issuers().nth(review.expanded.get()?)
     }
 
     fn open_issuer(&self) {

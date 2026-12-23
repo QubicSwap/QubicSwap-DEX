@@ -1003,6 +1003,22 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     }];
 }
 
+@interface QSOfferRow : NSObject
+@property(nonatomic, strong) NSTextField *symbol;
+@property(nonatomic, strong) NSControl *issuer;
+@property(nonatomic, strong) NSTextField *amount;
+@end
+@implementation QSOfferRow
+@end
+
+@interface QSOfferSide : QSDialogView
+@property(nonatomic, strong) NSTextField *title;
+@property(nonatomic, strong) NSTextField *note;
+@property(nonatomic, strong) NSArray<QSOfferRow *> *rows;
+@end
+@implementation QSOfferSide
+@end
+
 // Transaction cards show action terms; wallet removal screens retain their full review.
 @interface QSReviewOverlay : QSCardOverlay
 @property(nonatomic, strong) QSDialogView *details;
@@ -1022,6 +1038,9 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 @property(nonatomic, strong) NSString *swapAddress;
 @property(nonatomic, strong) NSTextField *swapLabel;
 @property(nonatomic, strong) NSButton *swapIssuer;
+@property(nonatomic, strong) NSButton *expandedIssuer;
+@property(nonatomic, strong) NSScrollView *offerScroll;
+@property(nonatomic, strong) NSArray<QSOfferSide *> *offerSides;
 @property(nonatomic, strong) NSTextField *fullIssuer;
 @property(nonatomic, strong) NSButton *issuerCopy;
 @property(nonatomic, strong) NSTextField *delisted;
@@ -1214,35 +1233,9 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             self.heading.stringValue = creating ? @"Review offer" : [NSString stringWithFormat:@"%@ offer #%@%@", accepting ? @"Accept" : [kind isEqualToString:@"Cancel Escrow offer"] ? @"Cancel" : @"Make", terms[@"Deal index"], [kind isEqualToString:@"Make Escrow offer public"] ? @" public" : @""];
             headline = @"";
             confirmTitle = creating ? @"Create offer" : accepting ? @"Proceed" : [kind isEqualToString:@"Cancel Escrow offer"] ? @"Cancel offer" : @"Make public";
-            if (creating) {
-                NSString *recipient = terms[@"Acceptor (zero identity means public)"];
-                BOOL public = [recipient isEqualToString:@"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB"];
-                headline = public ? @"Public Escrow offer" : @"Private Escrow offer";
-                for (NSString *side in @[@"Requested", @"Provided"]) {
-                    NSString *qu = [side stringByAppendingString:@" QU"];
-                    NSUInteger count = [terms[[side stringByAppendingString:@" assets"]] integerValue];
-                    NSMutableArray *amounts = [NSMutableArray array];
-                    if (count == 0 || ![terms[qu] isEqualToString:@"0"]) [amounts addObject:quantity(qu, @"QUS")];
-                    for (NSUInteger index = 1; index <= count; index++) {
-                        NSString *key = [NSString stringWithFormat:@"%@ asset %lu", side, (unsigned long)index];
-                        [amounts addObject:quantity([key stringByAppendingString:@" units"], terms[key])];
-                    }
-                    row([side isEqualToString:@"Requested"] ? @"You receive" : @"You provide", [amounts componentsJoinedByString:@" + "]);
-                }
-                if (!public) row(@"Recipient", recipient);
-            } else {
-                NSCharacterSet *nonDigit = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
-                for (NSDictionary *field in config[@"fields"]) {
-                    NSString *label = field[@"label"];
-                    BOOL tradeAmount = ([label hasPrefix:@"You provide "] || [label hasPrefix:@"You receive "] ||
-                        [label hasPrefix:@"Offer provides "] || [label hasPrefix:@"Offer requests "]) && ![label hasSuffix:@" issuer"];
-                    if (tradeAmount || [label isEqualToString:@"Offer maker"] || [label isEqualToString:@"Offer recipient"] || [label containsString:@"fee"]) {
-                        NSString *value = field[@"value"];
-                        if (value.length && [value rangeOfCharacterFromSet:nonDigit].location == NSNotFound)
-                            value = [format stringFromNumber:[NSDecimalNumber decimalNumberWithString:value]];
-                        row([label stringByReplacingOccurrencesOfString:@" (raw units)" withString:@""], value);
-                    }
-                }
+            if (accepting) {
+                row(@"Settlement fee", terms[@"Token and QU settlement fee"]);
+                number(@"Share execution fees", @"Share execution fees (QU)", @"QUS");
             }
         }
         if (!attachedAmountShown && !fee && ![terms[@"Amount (QU)"] isEqualToString:@"0"]) {
@@ -1278,6 +1271,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             [self.summary addSubview:badge];
         }
         if (self.swapAddress) [self addSwapIssuer:asset];
+        if ([kind containsString:@"Escrow offer"]) [self addOffer:config[@"offer"]];
         if (buy || sell) {
             self.side = QSText(buy ? @"BUY" : @"SELL", NSZeroRect, 12, QSColor(buy ? 0x28a745 : 0xff6b6b));
             self.side.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
@@ -1418,22 +1412,29 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     }
     return self;
 }
+- (NSButton *)issuerButton:(NSString *)address label:(NSString *)label {
+    NSString *shortID = [NSString stringWithFormat:@"%@…%@", [address substringToIndex:5], [address substringFromIndex:55]];
+    NSButton *button = QSTextButton(shortID, self, @selector(toggleIssuer:), 14);
+    button.identifier = address;
+    button.attributedTitle = [[NSAttributedString alloc] initWithString:shortID attributes:@{
+        NSForegroundColorAttributeName:QSColor(self.offerScroll ? 0x8ec7ce : 0x66f6ff),
+        NSFontAttributeName:[NSFont fontWithName:self.offerScroll ? @"Menlo" : @"Menlo-Bold" size:self.offerScroll ? 12.5 : 14]
+    }];
+    button.imagePosition = NSImageRight;
+    button.imageHugsTitle = YES;
+    button.image = QSIssuerChevron(NO);
+    button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", label, address];
+    button.focusRingType = NSFocusRingTypeExterior;
+    return button;
+}
 - (void)addSwapIssuer:(NSString *)asset {
-    NSColor *accent = QSColor(0x66f6ff);
     self.swapLabel = QSText([asset stringByAppendingString:@" issuer"], NSZeroRect, 14, QSColor(0xadb5bd));
     [self.summary addSubview:self.swapLabel];
-    NSString *address = self.swapAddress;
-    NSString *shortID = [NSString stringWithFormat:@"%@…%@", [address substringToIndex:5], [address substringFromIndex:55]];
-    self.swapIssuer = QSTextButton(shortID, self, @selector(toggleSwapIssuer:), 14);
-    self.swapIssuer.attributedTitle = [[NSAttributedString alloc] initWithString:shortID attributes:@{
-        NSForegroundColorAttributeName:accent, NSFontAttributeName:[NSFont fontWithName:@"Menlo-Bold" size:14]
-    }];
-    self.swapIssuer.imagePosition = NSImageRight;
-    self.swapIssuer.imageHugsTitle = YES;
-    self.swapIssuer.image = QSIssuerChevron(NO);
-    self.swapIssuer.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", self.swapLabel.stringValue, address];
+    self.swapIssuer = [self issuerButton:self.swapAddress label:self.swapLabel.stringValue];
     [self.summary addSubview:self.swapIssuer];
-
+    [self addIssuerPanel:self.summary];
+}
+- (void)addIssuerPanel:(NSView *)parent {
     QSDialogView *panel = [[QSDialogView alloc] initWithFrame:NSZeroRect];
     panel.wantsLayer = YES;
     panel.layer.backgroundColor = QSColor(0x101418).CGColor;
@@ -1441,29 +1442,32 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     panel.layer.borderWidth = 1;
     panel.layer.cornerRadius = 6;
     panel.hidden = YES;
-    [self.summary addSubview:panel];
+    [parent addSubview:panel];
     self.fullIssuer = QSText(@"", NSZeroRect, 13, QSColor(0xf8f9fa));
     self.fullIssuer.font = [NSFont fontWithName:@"Menlo" size:13];
     self.fullIssuer.selectable = NO;
     [panel addSubview:self.fullIssuer];
-    self.issuerCopy = QSTextButton(@"", self, @selector(copySwapIssuer:), 14);
-    self.issuerCopy.image = QSCopyImage(NO, accent);
+    self.issuerCopy = QSTextButton(@"", self, @selector(copyIssuer:), 14);
+    self.issuerCopy.image = QSCopyImage(NO, QSColor(0x66f6ff));
     self.issuerCopy.imagePosition = NSImageOnly;
     self.issuerCopy.toolTip = self.issuerCopy.accessibilityLabel = @"Copy issuer address";
     self.issuerCopy.enabled = NO;
     [panel addSubview:self.issuerCopy];
 }
-- (void)toggleSwapIssuer:(id)sender {
-    BOOL expand = self.fullIssuer.superview.hidden;
-    self.fullIssuer.superview.hidden = !expand;
-    self.issuerCopy.enabled = expand;
-    self.swapIssuer.image = QSIssuerChevron(expand);
+- (void)toggleIssuer:(NSButton *)sender {
+    self.expandedIssuer.image = QSIssuerChevron(NO);
+    self.expandedIssuer = self.expandedIssuer == sender ? nil : sender;
+    self.expandedIssuer.image = QSIssuerChevron(YES);
+    NSView *panel = self.fullIssuer.superview;
+    panel.hidden = !self.expandedIssuer;
+    self.issuerCopy.enabled = !panel.hidden;
     [self resizeSubviewsWithOldSize:self.bounds.size];
+    if (!panel.hidden && self.offerScroll) [panel scrollRectToVisible:panel.bounds];
 }
-- (void)copySwapIssuer:(id)sender {
+- (void)copyIssuer:(id)sender {
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
-    [board setString:self.swapAddress forType:NSPasteboardTypeString];
+    [board setString:self.expandedIssuer.identifier forType:NSPasteboardTypeString];
 }
 - (CGFloat)layoutSwapIssuer:(CGFloat)y width:(CGFloat)width {
     CGFloat buttonWidth = ceil(self.swapIssuer.attributedTitle.size.width) + 26;
@@ -1473,29 +1477,128 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     self.swapLabel.frame = NSMakeRect(0, y + floor((height - labelHeight) / 2), labelWidth, labelHeight);
     self.swapIssuer.frame = NSMakeRect(width - buttonWidth, y, buttonWidth, height);
     y += height;
-    NSView *panel = self.fullIssuer.superview;
-    if (!panel.hidden) {
-        CGFloat textWidth = MAX(1, width - 56);
-        CGFloat groupWidth = [@"AAAAA " sizeWithAttributes:@{NSFontAttributeName:self.fullIssuer.font}].width;
-        NSUInteger columns = MIN(6, MAX(1, floor(textWidth / groupWidth)));
-        NSMutableString *groups = [NSMutableString string];
-        for (NSUInteger i = 0; i < 12; i++) {
-            if (i) [groups appendString:i % columns ? @" " : @"\n"];
-            [groups appendString:[self.swapAddress substringWithRange:NSMakeRange(i * 5, 5)]];
-        }
-        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:groups attributes:@{
-            NSFontAttributeName:self.fullIssuer.font, NSForegroundColorAttributeName:QSColor(0xf8f9fa)
-        }];
-        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(0, 5)];
-        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(text.length - 5, 5)];
-        self.fullIssuer.attributedStringValue = text;
-        CGFloat h = ceil([self.fullIssuer.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
-        panel.frame = NSMakeRect(0, y + 8, width, h + 18);
-        self.fullIssuer.frame = NSMakeRect(12, 9, textWidth, h);
-        self.issuerCopy.frame = NSMakeRect(width - 38, floor((h + 18 - 30) / 2), 30, 30);
-        y = NSMaxY(panel.frame);
-    }
+    if (self.expandedIssuer) y = [self layoutIssuerPanelAt:y + 8 x:0 width:width];
     return y + 16;
+}
+- (CGFloat)layoutIssuerPanelAt:(CGFloat)y x:(CGFloat)x width:(CGFloat)width {
+    NSView *panel = self.fullIssuer.superview;
+    CGFloat textWidth = MAX(1, width - 56);
+    CGFloat groupWidth = [@"AAAAA " sizeWithAttributes:@{NSFontAttributeName:self.fullIssuer.font}].width;
+    NSUInteger columns = MIN(6, MAX(1, floor(textWidth / groupWidth)));
+    NSMutableString *groups = [NSMutableString string];
+    for (NSUInteger i = 0; i < 12; i++) {
+        if (i) [groups appendString:i % columns ? @" " : @"\n"];
+        [groups appendString:[self.expandedIssuer.identifier substringWithRange:NSMakeRange(i * 5, 5)]];
+    }
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:groups attributes:@{
+        NSFontAttributeName:self.fullIssuer.font, NSForegroundColorAttributeName:QSColor(0xf8f9fa)
+    }];
+    [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(0, 5)];
+    [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(text.length - 5, 5)];
+    self.fullIssuer.attributedStringValue = text;
+    CGFloat h = ceil([self.fullIssuer.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
+    panel.frame = NSMakeRect(x, y, width, h + 18);
+    self.fullIssuer.frame = NSMakeRect(12, 9, textWidth, h);
+    self.issuerCopy.frame = NSMakeRect(width - 38, floor((h + 18 - 30) / 2), 30, 30);
+    return NSMaxY(panel.frame);
+}
+- (void)addOffer:(NSArray *)offer {
+    self.offerScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    self.offerScroll.hasVerticalScroller = YES;
+    self.offerScroll.autohidesScrollers = YES;
+    self.offerScroll.drawsBackground = NO;
+    QSDialogView *list = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+    self.offerScroll.documentView = list;
+    [self.summary addSubview:self.offerScroll];
+    NSMutableArray *sides = [NSMutableArray array];
+    for (NSDictionary *data in offer) {
+        BOOL receive = sides.count == 1;
+        QSOfferSide *side = [[QSOfferSide alloc] initWithFrame:NSZeroRect];
+        side.wantsLayer = YES;
+        side.layer.backgroundColor = QSColor(0x181d21).CGColor;
+        side.layer.borderColor = QSColor(0x353b41).CGColor;
+        side.layer.borderWidth = 1;
+        side.layer.cornerRadius = 10;
+        [list addSubview:side];
+        [sides addObject:side];
+
+        NSTextField *arrow = QSText(receive ? @"↙︎" : @"↗︎", NSMakeRect(11, 6, 22, 24), 17,
+            QSColor(receive ? 0x66f6ff : 0xff8989));
+        arrow.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
+        arrow.selectable = NO;
+        [side addSubview:arrow];
+        side.title = QSText(data[@"title"], NSMakeRect(34, 8, 160, 21), 15, QSColor(0xf8f9fa));
+        side.title.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+        [side addSubview:side.title];
+        side.note = QSText(data[@"note"], NSZeroRect, 12, QSColor(0xadb5bd));
+        side.note.alignment = NSTextAlignmentRight;
+        [side addSubview:side.note];
+
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSDictionary *asset in data[@"assets"]) {
+            QSOfferRow *row = [QSOfferRow new];
+            row.symbol = QSText(asset[@"symbol"], NSZeroRect, 14, QSColor(0xe1e7ec));
+            row.amount = QSText(asset[@"amount"], NSZeroRect, 14, QSColor(0xf8f9fa));
+            row.amount.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightSemibold];
+            row.amount.alignment = NSTextAlignmentRight;
+            [side addSubview:row.symbol];
+            [side addSubview:row.amount];
+            NSString *issuer = asset[@"issuer"];
+            if (issuer.length) {
+                row.issuer = issuer.length == 60 ?
+                    [self issuerButton:issuer label:[asset[@"symbol"] stringByAppendingString:@" issuer"]] :
+                    QSText(issuer, NSZeroRect, 12, QSColor(0xadb5bd));
+                [side addSubview:row.issuer];
+            }
+            [rows addObject:row];
+        }
+        side.rows = rows;
+    }
+    self.offerSides = sides;
+    [self addIssuerPanel:list];
+}
+- (NSArray<NSView *> *)focusViews {
+    if (!self.offerScroll) return [super focusViews];
+    NSMutableArray *views = [NSMutableArray arrayWithObject:self.close];
+    for (QSOfferSide *side in self.offerSides) {
+        for (QSOfferRow *row in side.rows) {
+            if (![row.issuer isKindOfClass:NSButton.class]) continue;
+            [views addObject:row.issuer];
+            if (row.issuer == self.expandedIssuer) [views addObject:self.issuerCopy];
+        }
+    }
+    [views addObjectsFromArray:@[self.cancel, self.confirm]];
+    return views;
+}
+- (void)layoutOffer:(CGFloat)width {
+    CGFloat top = 0;
+    for (QSOfferSide *side in self.offerSides) {
+        side.note.frame = NSMakeRect(width - 93, 10, 80, 18);
+        CGFloat y = 33, issuerX = 87;
+        for (QSOfferRow *row in side.rows) {
+            issuerX = MAX(issuerX, 16 + ceil(row.symbol.cell.cellSize.width));
+        }
+        for (QSOfferRow *row in side.rows) {
+            CGFloat amountWidth = MIN(width - 26, ceil(row.amount.cell.cellSize.width) + 4);
+            CGFloat amountX = width - 13 - amountWidth;
+            CGFloat issuerWidth = 113;
+            row.symbol.frame = NSMakeRect(13, y + 3, issuerX - 13, 21);
+            BOOL wrap = row.issuer && issuerX + issuerWidth + 4 > amountX;
+            if (amountX < issuerX) y += 24;
+            row.amount.frame = NSMakeRect(amountX, y + 3, amountWidth, 21);
+            if (wrap) y += 24;
+            CGFloat baseline = [row.issuer isKindOfClass:NSTextField.class] ? 4 : 0;
+            row.issuer.frame = NSMakeRect(wrap ? 13 : issuerX, y + baseline, issuerWidth, 24 - baseline);
+            y += 24;
+            if (row.issuer && row.issuer == self.expandedIssuer) {
+                y = [self layoutIssuerPanelAt:top + y + 2 x:7 width:width - 14] - top + 4;
+            }
+        }
+        side.frame = NSMakeRect(0, top, width, y + 6);
+        top = NSMaxY(side.frame) + 10;
+    }
+    CGFloat height = top - 10;
+    [self.offerScroll.documentView setFrame:NSMakeRect(0, 0, width, height)];
 }
 - (void)revealProfileFile:(id)sender {
     (void)sender;
@@ -1544,7 +1647,8 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 - (BOOL)handleDialogEvent:(NSEvent *)event {
     if (event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)) {
         NSView *focused = [self focusedView];
-        if (focused && (focused == self.issuer || focused == self.swapIssuer || focused == self.issuerCopy)) {
+        if ([focused isKindOfClass:NSButton.class] && (focused == self.issuer || focused == self.issuerCopy ||
+            [(NSButton *)focused action] == @selector(toggleIssuer:))) {
             [(NSButton *)focused performClick:nil];
             return YES;
         }
@@ -1571,6 +1675,15 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     CGFloat dividerY = 24 + headerHeight + 16;
     self.headerDivider.frame = NSMakeRect(inset, dividerY, innerWidth, 1);
     CGFloat height = [self layoutContentAtY:dividerY + 21 inset:inset width:innerWidth compact:compact];
+    if (self.offerScroll) {
+        // Reserve space for the header, fees and actions before sizing the asset list.
+        CGFloat fixed = height - NSHeight(self.offerScroll.frame);
+        [self layoutOffer:innerWidth];
+        CGFloat full = NSHeight([self.offerScroll.documentView frame]);
+        CGFloat visible = MIN(full, MAX(88, availableHeight - fixed));
+        self.offerScroll.frame = NSMakeRect(0, 0, innerWidth + 16, visible);
+        height = [self layoutContentAtY:dividerY + 21 inset:inset width:innerWidth compact:compact];
+    }
     CGFloat visibleHeight = MIN(height, availableHeight);
     self.shell.layer.cornerRadius = self.scroll.layer.cornerRadius = viewportWidth <= 520 ? 18 : 16;
     self.shell.frame = NSMakeRect((self.bounds.size.width - width) / 2,
@@ -1581,7 +1694,8 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 }
 - (CGFloat)layoutContentAtY:(CGFloat)y inset:(CGFloat)inset width:(CGFloat)width compact:(BOOL)compact {
     if (self.transactionPresentation) {
-        CGFloat rowY = 0;
+        CGFloat rowY = NSHeight(self.offerScroll.frame);
+        if (self.offerScroll && self.summaryLabels.count) rowY += 14;
         if (!self.pair.hidden) {
             CGFloat badgeWidth = self.side ? ceil([self.side.stringValue sizeWithAttributes:@{NSFontAttributeName:self.side.font}].width) + 24 : 0;
             CGFloat pairWidth = MAX(1, width - (self.side ? badgeWidth + 12 : 0));
@@ -1657,7 +1771,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             value.frame = NSMakeRect(width - valueWidth, rowY + (height - valueHeight) / 2, valueWidth, valueHeight);
             rowY += height;
         }
-        self.summary.frame = NSMakeRect(inset, y, width, rowY);
+        self.summary.frame = NSMakeRect(inset, y, self.offerScroll ? width + 16 : width, rowY);
         y = NSMaxY(self.summary.frame) + 24;
         if (self.footerDivider) {
             self.footerDivider.frame = NSMakeRect(inset, y, width, 1);

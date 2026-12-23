@@ -22,6 +22,12 @@ struct ControlWidget {
     bounds: Cell<Rect>,
 }
 
+struct OfferView {
+    scroll: gtk::ScrolledWindow,
+    canvas: gtk::Layout,
+    sides: [gtk::Label; 2],
+}
+
 struct Dialog {
     id: usize,
     card: Card,
@@ -33,6 +39,7 @@ struct Dialog {
     viewport_bounds: Cell<Rect>,
     picker_bounds: Cell<Option<Rect>>,
     viewport: gtk::ScrolledWindow,
+    offer: Option<OfferView>,
     canvas: gtk::Layout,
     body: gtk::EventBox,
     picker_body: gtk::EventBox,
@@ -203,6 +210,34 @@ impl Dialog {
             glib::Propagation::Stop
         });
         canvas.put(&pointer, 0, 0);
+        let offer = if matches!(&card, Card::Review(review) if review.offer.is_some()) {
+            let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            scroll.set_can_focus(false);
+            style(
+                &scroll,
+                "scrolledwindow, viewport { background: transparent; }",
+            )?;
+            canvas.put(&scroll, 0, 0);
+            let canvas = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            style(&canvas, "* { background: transparent; }")?;
+            scroll.add(&canvas);
+            let sides = [gtk::Label::new(None), gtk::Label::new(None)];
+            for side in &sides {
+                style(
+                    side,
+                    "* { background: #181d21; border: 1px solid #353b41; border-radius: 10px; }",
+                )?;
+                canvas.put(side, 0, 0);
+            }
+            Some(OfferView {
+                scroll,
+                canvas,
+                sides,
+            })
+        } else {
+            None
+        };
         let choice = match &card {
             Card::Password { choice, .. } => *choice,
             Card::Review(_) => 0,
@@ -218,6 +253,7 @@ impl Dialog {
             viewport_bounds: Cell::new(Rect::default()),
             picker_bounds: Cell::new(None),
             viewport,
+            offer,
             canvas,
             body,
             picker_body,
@@ -386,9 +422,24 @@ impl Dialog {
         if self.viewport_bounds.replace(layout.viewport) != layout.viewport {
             self.stage.queue_allocate();
         }
-        self.canvas
-            .set_size(layout.card.w as u32, layout.content_height as u32);
-        self.body.set_size_request(layout.card.w, layout.card.h);
+        let mut shrink = 0;
+        if let (Some(view), Some(list)) = (&self.offer, layout.offer) {
+            shrink = list.height() - list.visible;
+            self.canvas.move_(&view.scroll, 0, list.top());
+            view.scroll.set_size_request(layout.card.w, list.visible);
+            view.canvas
+                .set_size(layout.card.w as u32, list.height() as u32);
+            for (side, rect) in view.sides.iter().zip(list.sides) {
+                view.canvas.move_(side, rect.x, rect.y - list.top());
+                side.set_size_request(rect.w, rect.h);
+            }
+        }
+        self.canvas.set_size(
+            layout.card.w as u32,
+            (layout.content_height - shrink) as u32,
+        );
+        self.body
+            .set_size_request(layout.card.w, layout.card.h - shrink);
         self.picker_bounds.set(layout.picker);
         if let Some(picker) = layout.picker {
             self.canvas
@@ -409,15 +460,27 @@ impl Dialog {
 
         let mut controls = self.controls.borrow_mut();
         for (index, item) in layout.items.iter().enumerate() {
+            let mut rect = item.rect;
+            let mut canvas = &self.canvas;
+            if let (Some(view), Some(list)) = (&self.offer, layout.offer) {
+                if list.contains(rect) {
+                    rect.y -= list.top();
+                    canvas = &view.canvas;
+                } else if rect.y >= list.sides[1].bottom() {
+                    rect.y -= shrink;
+                }
+            }
             if controls.len() == index {
-                controls.push(self.create_control(item));
+                let slot = self.create_control(item);
+                canvas.put(&slot.widget, 0, 0);
+                controls.push(slot);
             }
             let slot = &controls[index];
             if item.control == Some(Control::Confirm) {
                 slot.widget.set_sensitive(self.card.ready());
             }
-            slot.bounds.set(item.rect);
-            self.canvas.move_(&slot.widget, item.rect.x, item.rect.y);
+            slot.bounds.set(rect);
+            canvas.move_(&slot.widget, rect.x, rect.y);
             slot.widget.set_size_request(item.rect.w, item.rect.h);
             if let Some(label) = &slot.label {
                 label.set_text(&item.title);
@@ -603,7 +666,6 @@ impl Dialog {
                 .style_context()
                 .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
-        self.canvas.put(&widget, 0, 0);
         ControlWidget {
             widget,
             label,
@@ -641,6 +703,17 @@ impl Dialog {
             .map(|slot| (slot.widget.clone(), slot.bounds.get()));
         if let Some((widget, rect)) = target {
             widget.grab_focus();
+            if let Some(view) = &self.offer {
+                if matches!(control, Control::ToggleIssuer(_) | Control::CopyIssuer) {
+                    view.scroll
+                        .vadjustment()
+                        .clamp_page(f64::from(rect.y), f64::from(rect.bottom()));
+                    let area = view.scroll.allocation();
+                    let top = area.y() + rect.y - view.scroll.vadjustment().value() as i32;
+                    self.scroll_to(Rect::new(0, top, rect.w, rect.h));
+                    return;
+                }
+            }
             self.scroll_to(rect);
         }
     }
@@ -703,7 +776,7 @@ impl Dialog {
                 Some(Control::Password) => self.activate(Control::Confirm),
                 Some(
                     control @ (Control::Issuer
-                    | Control::ToggleIssuer
+                    | Control::ToggleIssuer(_)
                     | Control::CopyIssuer
                     | Control::Clock
                     | Control::Timeout(_)),
@@ -721,17 +794,23 @@ impl Dialog {
     fn activate(self: &Rc<Self>, control: Control) {
         match control {
             Control::Issuer => self.card.open_issuer(),
-            Control::ToggleIssuer => {
-                if let Some(issuer) = self.card.swap_issuer() {
-                    issuer.expanded.set(!issuer.expanded.get());
-                    if let Err(error) = self.layout() {
-                        self.finish(Err(error));
+            Control::ToggleIssuer(index) => {
+                self.card.toggle_issuer(index);
+                if let Err(error) = self.layout() {
+                    self.finish(Err(error));
+                } else if let Some(view) = &self.offer {
+                    if self.card.expanded_issuer().is_some() {
+                        let adj = view.scroll.vadjustment();
+                        let rect = self.controls.borrow().last().unwrap().bounds.get();
+                        glib::idle_add_local_once(move || {
+                            adj.clamp_page(f64::from(rect.y - 26), f64::from(rect.bottom()));
+                        });
                     }
                 }
             }
             Control::CopyIssuer => {
-                if let Some(issuer) = self.card.swap_issuer() {
-                    gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&issuer.address);
+                if let Some(address) = self.card.expanded_issuer() {
+                    gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(address);
                 }
             }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),

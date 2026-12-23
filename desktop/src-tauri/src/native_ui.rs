@@ -8,6 +8,7 @@ use tauri::Window;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
+mod offer;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod presentation;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -469,6 +470,18 @@ pub async fn recovery_password(
     }
 }
 
+fn grouped(number: u128) -> String {
+    let digits = number.to_string();
+    let mut output = String::new();
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index) % 3 == 0 {
+            output.push(',');
+        }
+        output.push(char::from(digit));
+    }
+    output
+}
+
 fn review_field<'a>(summary: &'a transaction::Summary, label: &str) -> Result<&'a str, String> {
     summary
         .fields
@@ -579,6 +592,7 @@ pub async fn approve(
                         "transaction": true,
                         "password": false,
                         "fields": summary.fields,
+                        "offer": offer::review(summary)?,
                         "issuer": issuer,
                     }),
                     Some(prompt),
