@@ -2289,7 +2289,7 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
 
     let unlock = w.begin_wallet_unlock(&wallet_id).unwrap();
     let generation = w.signer_generation;
-    w.apply_os_lock(LockEvent::FullLock);
+    w.lock_all("Wallet locked by the operating system");
     assert!(unlock.unlock("synthetic-wallet-password").is_ok());
     assert!(w.check_settings_unlock(generation, &active).is_err());
     assert!(w.status().connected);
@@ -2298,16 +2298,14 @@ fn no_inactivity_lock_still_requires_fresh_authentication_after_manual_or_os_loc
     fs::remove_dir_all(w.directory).unwrap();
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn mac_screen_lock_keeps_only_until_sign_out_signing_and_cancels_approval() {
+fn screen_lock_cancels_approval_and_requires_unlock_before_signing_again() {
     let mut w = local_wallet();
     let wallet_id = w.profile_id.clone().unwrap();
-    let no_lock = SigningTimeout::NoInactivityLock;
     for timeout in [
         SigningTimeout::TwoMinutes,
         SigningTimeout::EachTransaction,
-        no_lock,
+        SigningTimeout::NoInactivityLock,
     ] {
         let authenticated = w
             .begin_wallet_unlock(&wallet_id)
@@ -2322,46 +2320,32 @@ fn mac_screen_lock_keeps_only_until_sign_out_signing_and_cancels_approval() {
         )
         .unwrap();
         let generation = w.signer_generation;
-        let active = w.active_selection();
-        let last_used = w.unlocked[&wallet_id].last_used;
         pending_draft(&mut w, "approved");
         let (response, receiver) = oneshot::channel();
-        let pending = w.pending.as_mut().unwrap();
-        pending.phase = PendingPhase::Approved(generation);
-        pending.response = response;
-        assert!(w.approval("approved", generation).is_ok());
+        w.pending.as_mut().unwrap().response = response;
+        assert!(!w.confirm_review("approved", generation).unwrap());
 
-        w.apply_os_lock(LockEvent::MacScreenLocked);
+        w.lock_all("Screen locked");
 
         assert_eq!(
             receiver.blocking_recv().unwrap(),
             Err("Screen locked".into())
         );
-        assert!(w.check_settings_unlock(generation, &active).is_err());
         assert_eq!(
             w.sign_approved("approved", generation, 100).unwrap_err(),
             "Signing request was cancelled"
         );
         assert!(w.status().connected);
         assert_eq!(w.status().signing_timeout, timeout);
-        assert_eq!(w.signer_is_live(), timeout == no_lock);
-        if timeout == no_lock {
-            assert_eq!(w.unlocked[&wallet_id].last_used, last_used);
-        } else {
-            assert!(w.unlocked.is_empty());
-        }
+        assert!(w.unlocked.is_empty());
     }
 
     pending_draft(&mut w, "new-draft");
     assert_eq!(
         w.sign_approved("new-draft", w.signer_generation, 100)
             .unwrap_err(),
-        "Confirm the transaction before signing"
+        "Unlock this wallet before approving"
     );
-    w.apply_os_lock(LockEvent::FullLock);
-    assert!(w.unlocked.is_empty());
-    assert!(w.status().connected);
-    assert_eq!(w.status().signing_timeout, no_lock);
     fs::remove_dir_all(w.directory).unwrap();
 }
 

@@ -810,8 +810,8 @@ static NSImage *QSTimeoutIcon(NSColor *color, CGFloat size, BOOL lock, BOOL off)
             [options addObject:button];
         }
         self.timeoutOptions = options;
-        self.timeoutNote = QSText(@"Until sign-out keeps signing unlocked when your Mac locks. "
-            @"Anyone who can unlock your Mac session can approve transactions. Sleep locks signing.",
+        self.timeoutNote = QSText(@"Until sign-out disables the inactivity timer. "
+            @"If the app detects a screen lock or sleep, you’ll need your wallet password to sign again.",
             NSZeroRect, 12.5, QSColor(0x9aa4ae));
         self.timeoutNote.selectable = NO;
         self.timeoutNote.lineBreakMode = NSLineBreakByWordWrapping;

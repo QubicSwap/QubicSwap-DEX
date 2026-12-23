@@ -6,9 +6,7 @@ pub use commands::*;
 
 use crate::wallet_host::{hide, show};
 use crate::{
-    escrow, input, keys,
-    lifecycle::LockEvent,
-    native_ui,
+    escrow, input, keys, native_ui,
     secure_memory::ProtectedBytes,
     storage::{self, Account, WalletData, WalletInfo},
     transaction::{self, Summary},
@@ -816,26 +814,11 @@ impl Wallet {
         }
         expired
     }
-    fn cancel_lock_operations(&mut self, reason: &str) {
+    fn lock_all(&mut self, reason: &str) {
         self.signer_generation += 1;
         self.cancel(reason);
-    }
-    fn lock_all(&mut self, reason: &str) {
-        self.cancel_lock_operations(reason);
         self.unlocked.clear();
         self.pending_import = None;
-    }
-    fn apply_os_lock(&mut self, event: LockEvent) {
-        match event {
-            LockEvent::FullLock => self.lock_all("Wallet locked by the operating system"),
-            #[cfg(target_os = "macos")]
-            LockEvent::MacScreenLocked => {
-                self.cancel_lock_operations("Screen locked");
-                self.unlocked
-                    .retain(|_, signer| signer.timeout == SigningTimeout::NoInactivityLock);
-                self.pending_import = None;
-            }
-        }
     }
 }
 fn emit(app: &AppHandle, wallet: &Wallet) {
@@ -850,10 +833,10 @@ pub fn install_security(app: &AppHandle) -> Result<(), String> {
     let lock_app = app.clone();
     let failure_app = app.clone();
     crate::lifecycle::install(
-        std::sync::Arc::new(move |event| lock_for_os_event(&lock_app, event)),
+        std::sync::Arc::new(move || lock_for_os_event(&lock_app)),
         std::sync::Arc::new(move |reason| {
             eprintln!("Wallet lifecycle monitoring failed: {reason}");
-            lock_for_os_event(&failure_app, LockEvent::FullLock);
+            lock_for_os_event(&failure_app);
             failure_app.exit(1);
         }),
     )?;
@@ -874,13 +857,13 @@ pub fn install_security(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| format!("Could not start wallet idle lock: {error}"))?;
     Ok(())
 }
-fn lock_for_os_event(app: &AppHandle, event: LockEvent) {
+fn lock_for_os_event(app: &AppHandle) {
     // No wallet exists during early setup; no signing secret can exist yet either.
     let Some(state) = app.try_state::<WalletState>() else {
         return;
     };
     if let Ok(mut wallet) = state.wallet() {
-        wallet.apply_os_lock(event);
+        wallet.lock_all("Wallet locked by the operating system");
         emit(app, &wallet);
         if let Some(w) = app.get_webview("wallet") {
             let _ = w.emit("wallet-os-locked", ());
