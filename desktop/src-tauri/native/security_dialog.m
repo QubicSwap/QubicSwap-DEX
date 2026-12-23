@@ -962,7 +962,8 @@ static NSImage *QSTimeoutIcon(NSColor *color, CGFloat size, BOOL lock, BOOL off)
 @end
 static NSString *QSReviewContractName(id index) {
     NSDictionary *names = @{@"1":@"QX", @"2":@"Quottery", @"4":@"QUtil", @"10":@"QVault", @"11":@"MSVAULT", @"12":@"QBay", @"13":@"QSWAP", @"14":@"Nostromo", @"18":@"QIP", @"19":@"QRaffle", @"24":@"Pulse", @"26":@"QUsino", @"27":@"Escrow", @"30":@"QTreat"};
-    return names[[index description]];
+    NSString *name = names[[index description]];
+    return name ? [NSString stringWithFormat:@"%@ (#%@)", name, index] : nil;
 }
 
 static NSDecimalNumber *QSReviewSellFee(NSDecimalNumber *total) {
@@ -1127,6 +1128,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
                 number(@"Amount", @"Amount (QU)", @"QUS");
                 attachedAmountShown = YES;
             } else if ([kind isEqualToString:@"Transfer asset"]) {
+                self.swapAddress = terms[@"Asset issuer"];
                 row(@"To", terms[@"Recipient"]); number(@"Amount", @"Shares", asset);
                 if ([terms[@"Amount (QU)"] isEqualToString:@"100"]) fee = quantity(@"Amount (QU)", @"QUBIC");
             } else {
@@ -1150,6 +1152,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             }
         } else if ([kind isEqualToString:@"Add liquidity"] || [kind isEqualToString:@"Remove liquidity"]) {
             BOOL add = [kind isEqualToString:@"Add liquidity"];
+            self.swapAddress = terms[@"Asset issuer"];
             self.heading.stringValue = add ? @"Add Liquidity" : @"Remove Liquidity";
             headline = [asset stringByAppendingString:@"/QUS"];
             confirmTitle = add ? [@"Add " stringByAppendingString:asset] : @"Remove";
@@ -1166,6 +1169,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             }
         } else if ([kind isEqualToString:@"Transfer management rights"]) {
             self.heading.stringValue = @"Switch Contract";
+            self.swapAddress = terms[@"Asset issuer"];
             BOOL pulse = terms[@"QHEART shares"] != nil;
             asset = pulse ? @"QHEART" : asset;
             headline = @"";
@@ -1244,6 +1248,11 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
         if (!attachedAmountShown && !fee && ![terms[@"Amount (QU)"] isEqualToString:@"0"]) {
             BOOL escrow = [kind containsString:@"Escrow offer"];
             number(escrow ? @"QU sent (trade amount and fees)" : @"Transaction amount", @"Amount (QU)", escrow ? @"QUS" : @"QUBIC");
+        }
+        if (![kind hasPrefix:@"Swap "] && [self.swapAddress isEqualToString:@"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB"]) {
+            self.swapAddress = nil;
+            [rowNames insertObject:@"Asset type" atIndex:0];
+            [rowValues insertObject:@"Contract shares" atIndex:0];
         }
         self.summary = [[QSDialogView alloc] initWithFrame:NSZeroRect];
         [self.body addSubview:self.summary];
@@ -1619,9 +1628,10 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             }
             rowY = headingHeight + 20;
         }
-        if (self.swapIssuer) rowY = [self layoutSwapIssuer:rowY width:width];
+        NSUInteger issuerRow = [self.summaryLabels.firstObject.stringValue isEqualToString:@"Token"] ? 1 : 0;
         for (NSUInteger index = 0; index < self.summaryLabels.count; index++) {
             if (index > 0) rowY += 16;
+            if (self.swapIssuer && index == issuerRow) rowY = [self layoutSwapIssuer:rowY width:width];
             if (index == self.summaryDividerIndex) {
                 self.summaryDivider.frame = NSMakeRect(0, rowY, width, 1);
                 rowY += 17;

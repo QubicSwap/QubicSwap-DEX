@@ -545,7 +545,10 @@ pub fn arrange(
                 }
                 y += 20;
             }
-            if let Some(issuer) = &review.swap_issuer {
+            let mut layout_issuer = |out: &mut Items<'_>, mut y: i32| {
+                let Some(issuer) = &review.swap_issuer else {
+                    return y;
+                };
                 let address = &issuer.address;
                 let short = format!("{}…{}", &address[..5], &address[55..]);
                 let font = Font {
@@ -594,11 +597,15 @@ pub fn arrange(
                     issuer_panel = Some((text, font, Rect::new(inset, y + 8, inner, h)));
                     y += 8 + h;
                 }
-                y += 16;
-            }
+                y + 16
+            };
+            let token_first = review.rows.first().is_some_and(|row| row.0 == "Token");
             for (index, (label, value)) in review.rows.iter().enumerate() {
                 if index != 0 {
                     y += 16;
+                }
+                if index == usize::from(token_first) {
+                    y = layout_issuer(&mut out, y);
                 }
                 if review.divider == Some(index) {
                     out.line(inset, y, inner);

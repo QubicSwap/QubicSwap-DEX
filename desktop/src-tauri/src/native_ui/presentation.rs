@@ -103,7 +103,7 @@ impl Review {
         let mut attached_shown = false;
         let mut side = None;
         let mut ipo_badge = None;
-        let mut swap_issuer = None;
+        let mut issuer_asset = None;
         let mut title_case = false;
         let mut footer_divider = true;
         let escrow = matches!(
@@ -165,8 +165,10 @@ impl Review {
                         attached_shown = true;
                     }
                     TransferAsset => {
+                        let asset = field("Asset")?;
+                        issuer_asset = Some(asset);
                         row("To", field("Recipient")?.into());
-                        row("Amount", qty("Shares", field("Asset")?)?);
+                        row("Amount", qty("Shares", asset)?);
                         if amount == 100 {
                             fee = Some(amount_qu("QUBIC"));
                         }
@@ -182,11 +184,7 @@ impl Review {
             SwapExactQuForAssets | SwapQuForExactAssets | SwapExactAssetsForQu
             | SwapAssetsForExactQu => {
                 let asset = field("Asset")?;
-                swap_issuer = Some(SwapIssuer {
-                    label: format!("{asset} issuer"),
-                    address: field("Asset issuer")?.into(),
-                    expanded: Default::default(),
-                });
+                issuer_asset = Some(asset);
                 let from_qu = matches!(kind, SwapExactQuForAssets | SwapQuForExactAssets);
                 match kind {
                     SwapExactQuForAssets => {
@@ -223,6 +221,7 @@ impl Review {
             }
             AddLiquidity | RemoveLiquidity => {
                 let asset = field("Asset")?;
+                issuer_asset = Some(asset);
                 let min_asset = format!("Min. {asset}");
                 if kind == AddLiquidity {
                     row("QU sent (including execution fee)", amount_qu("QUS"));
@@ -258,17 +257,18 @@ impl Review {
                     .iter()
                     .any(|field| field.label == "QHEART shares");
                 let asset = if pulse { "QHEART" } else { field("Asset")? };
+                if !pulse {
+                    issuer_asset = Some(asset);
+                }
                 let from_name = contract_name(from);
                 let to_name = contract_name(to);
+                let contract = |name: Option<&str>, index| match name {
+                    Some(name) => format!("{name} (#{index})"),
+                    None => format!("Contract #{index}"),
+                };
                 row("Token", asset.into());
-                row(
-                    "From",
-                    from_name.map_or_else(|| format!("Contract #{from}"), str::to_owned),
-                );
-                row(
-                    "To",
-                    to_name.map_or_else(|| format!("Contract #{to}"), str::to_owned),
-                );
+                row("From", contract(from_name, from));
+                row("To", contract(to_name, to));
                 row(
                     "Amount",
                     qty(if pulse { "QHEART shares" } else { "Shares" }, asset)?,
@@ -405,6 +405,23 @@ impl Review {
                 row("Transaction amount", amount_qu("QUBIC"));
             }
         }
+        let mut swap_issuer = None;
+        if let Some(asset) = issuer_asset {
+            let address = field("Asset issuer")?;
+            if matches!(
+                kind,
+                TransferAsset | AddLiquidity | RemoveLiquidity | TransferManagementRights
+            ) && address == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB"
+            {
+                rows.insert(0, ("Asset type".into(), "Contract shares".into()));
+            } else {
+                swap_issuer = Some(SwapIssuer {
+                    label: format!("{asset} issuer"),
+                    address: address.into(),
+                    expanded: Default::default(),
+                });
+            }
+        }
         let divider = [
             if title_case { "Total cost" } else { "Total" },
             "Amount",
@@ -538,7 +555,11 @@ mod tests {
             }
             let review = Review::from_summary(&summary).unwrap();
             assert_eq!(review.issuer.is_some(), review.side.is_some(), "{name}");
-            if name.starts_with("Swap") {
+            if name.starts_with("Swap")
+                || name == "QX asset transfer"
+                || name.ends_with("Liquidity")
+                || name.starts_with("Management ")
+            {
                 let issuer = review.swap_issuer.as_ref().unwrap();
                 assert_eq!(issuer.label, "QMINE issuer");
                 assert_eq!(
