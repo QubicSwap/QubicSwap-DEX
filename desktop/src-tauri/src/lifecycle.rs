@@ -203,8 +203,6 @@ mod platform {
         std::thread::Builder::new()
             .name("wallet-logind-events".into())
             .spawn(move || {
-                // Lock reporting depends on the desktop/locker calling logind SetLockedHint.
-                // Non-logind systems and lockers that omit that hint are not supported by this hook.
                 for result in messages {
                     let message = match result {
                         Ok(message) => message,
@@ -394,6 +392,13 @@ mod platform {
                 },
                 false,
             ));
+        }
+        // LightDM can request a session lock without the locker setting LockedHint.
+        if interface == Some("org.freedesktop.login1.Session")
+            && member == Some("Lock")
+            && path == Some(session_path)
+        {
+            return Ok((Action::Lock, false));
         }
         if interface != Some("org.freedesktop.DBus.Properties")
             || member != Some("PropertiesChanged")
@@ -642,6 +647,28 @@ mod platform {
                 (Action::Ignore, false)
             );
             assert!(notification_action(&signal().build(&("invalid",)).unwrap(), SESSION).is_err());
+        }
+
+        #[test]
+        fn only_a_lock_request_for_our_session_locks_signing() {
+            for (path, member, expected) in [
+                (SESSION, "Lock", Action::Lock),
+                (SESSION, "Unlock", Action::Ignore),
+                (
+                    "/org/freedesktop/login1/session/other",
+                    "Lock",
+                    Action::Ignore,
+                ),
+            ] {
+                let message = Message::signal(path, "org.freedesktop.login1.Session", member)
+                    .unwrap()
+                    .build(&())
+                    .unwrap();
+                assert_eq!(
+                    notification_action(&message, SESSION).unwrap(),
+                    (expected, false)
+                );
+            }
         }
 
         #[test]
