@@ -454,28 +454,9 @@ pub async fn wallet_show_wallet_file(
         }
         path
     };
-    #[cfg(target_os = "macos")]
-    {
-        let shown = tauri::async_runtime::spawn_blocking(move || {
-            std::process::Command::new("/usr/bin/open")
-                .arg("-R")
-                .arg(path)
-                .output()
-        })
-        .await
-        .map_err(|error| format!("Could not show encrypted file in Finder: {error}"))?
-        .map_err(|error| format!("Could not show encrypted file in Finder: {error}"))?;
-        if !shown.status.success() {
-            return Err("Could not show encrypted file in Finder".into());
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        app.opener()
-            .reveal_item_in_dir(path)
-            .map_err(|error| format!("Could not show encrypted file: {error}"))
-    }
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|error| format!("Could not show encrypted file: {error}"))
 }
 #[tauri::command]
 pub async fn wallet_restore_wallet_file(

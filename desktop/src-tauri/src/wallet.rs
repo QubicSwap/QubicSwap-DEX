@@ -24,7 +24,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
-#[cfg(not(target_os = "macos"))]
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
