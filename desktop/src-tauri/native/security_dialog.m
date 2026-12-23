@@ -984,6 +984,24 @@ static NSView *QSReviewDivider(NSView *parent) {
     return divider;
 }
 
+static NSImage *QSCopyImage(BOOL copied, NSColor *stroke);
+
+static NSImage *QSIssuerChevron(BOOL expanded) {
+    return [NSImage imageWithSize:NSMakeSize(17, 12) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        [QSColor(0x66f6ff) setStroke];
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(5, expanded ? 8 : 4)];
+        [path lineToPoint:NSMakePoint(10, expanded ? 3 : 9)];
+        [path lineToPoint:NSMakePoint(15, expanded ? 8 : 4)];
+        path.lineWidth = 2;
+        path.lineJoinStyle = NSLineJoinStyleRound;
+        path.lineCapStyle = NSLineCapStyleRound;
+        [path stroke];
+        return YES;
+    }];
+}
+
 // Transaction cards show action terms; wallet removal screens retain their full review.
 @interface QSReviewOverlay : QSCardOverlay
 @property(nonatomic, strong) QSDialogView *details;
@@ -999,6 +1017,12 @@ static NSView *QSReviewDivider(NSView *parent) {
 @property(nonatomic, strong) NSTextField *pair;
 @property(nonatomic, strong) NSButton *issuer;
 @property(nonatomic, strong) NSURL *issuerURL;
+@property(nonatomic, strong) NSTextField *ipoBadge;
+@property(nonatomic, strong) NSString *swapAddress;
+@property(nonatomic, strong) NSTextField *swapLabel;
+@property(nonatomic, strong) NSButton *swapIssuer;
+@property(nonatomic, strong) NSTextField *fullIssuer;
+@property(nonatomic, strong) NSButton *issuerCopy;
 @property(nonatomic, strong) NSTextField *delisted;
 @property(nonatomic, strong) NSTextField *side;
 @property(nonatomic, strong) NSArray<NSTextField *> *summaryLabels;
@@ -1110,6 +1134,7 @@ static NSView *QSReviewDivider(NSView *parent) {
             }
         } else if ([kind hasPrefix:@"Swap "]) {
             self.heading.stringValue = @"Swap Confirmation";
+            self.swapAddress = terms[@"Asset issuer"];
             BOOL fromQu = [kind isEqualToString:@"Swap exact QU for assets"] || [kind isEqualToString:@"Swap QU for exact assets"];
             confirmTitle = [@"Swap " stringByAppendingString:fromQu ? @"QUS" : asset];
             headline = [NSString stringWithFormat:@"%@ → %@", fromQu ? @"QUS" : asset, fromQu ? asset : @"QUS"];
@@ -1159,7 +1184,8 @@ static NSView *QSReviewDivider(NSView *parent) {
             if (feeBearing && [terms[@"Amount (QU)"] isEqualToString:@"100"]) fee = quantity(@"Amount (QU)", @"QUBIC");
         } else if ([kind isEqualToString:@"IPO bid"]) {
             self.heading.stringValue = @"Place bid";
-            headline = [NSString stringWithFormat:@"IPO bid · Contract #%@", config[@"contractIndex"]];
+            self.ipoBadge = QSText([NSString stringWithFormat:@"Contract #%@", config[@"contractIndex"]],
+                NSZeroRect, 13, QSColor(0x66f6ff));
             confirmTitle = @"Place bid";
             number(@"Maximum price per share", @"IPO bid price (QU)", @"QUBIC"); number(@"Number of shares", @"IPO shares", @"");
             NSDecimalNumber *cost = [[NSDecimalNumber decimalNumberWithString:terms[@"IPO bid price (QU)"]] decimalNumberByMultiplyingBy:[NSDecimalNumber decimalNumberWithString:terms[@"IPO shares"]]];
@@ -1231,6 +1257,18 @@ static NSView *QSReviewDivider(NSView *parent) {
         self.pair.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
         self.pair.hidden = headline.length == 0;
         [self.summary addSubview:self.pair];
+        if (self.ipoBadge) {
+            self.ipoBadge.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+            self.ipoBadge.alignment = NSTextAlignmentCenter;
+            self.ipoBadge.selectable = NO;
+            QSDialogView *badge = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+            badge.wantsLayer = YES;
+            badge.layer.cornerRadius = 6;
+            badge.layer.backgroundColor = QSColor(0x2e353d).CGColor;
+            [badge addSubview:self.ipoBadge];
+            [self.summary addSubview:badge];
+        }
+        if (self.swapAddress) [self addSwapIssuer:asset];
         if (buy || sell) {
             self.side = QSText(buy ? @"BUY" : @"SELL", NSZeroRect, 12, QSColor(buy ? 0x28a745 : 0xff6b6b));
             self.side.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
@@ -1371,6 +1409,85 @@ static NSView *QSReviewDivider(NSView *parent) {
     }
     return self;
 }
+- (void)addSwapIssuer:(NSString *)asset {
+    NSColor *accent = QSColor(0x66f6ff);
+    self.swapLabel = QSText([asset stringByAppendingString:@" issuer"], NSZeroRect, 14, QSColor(0xadb5bd));
+    [self.summary addSubview:self.swapLabel];
+    NSString *address = self.swapAddress;
+    NSString *shortID = [NSString stringWithFormat:@"%@…%@", [address substringToIndex:5], [address substringFromIndex:55]];
+    self.swapIssuer = QSTextButton(shortID, self, @selector(toggleSwapIssuer:), 14);
+    self.swapIssuer.attributedTitle = [[NSAttributedString alloc] initWithString:shortID attributes:@{
+        NSForegroundColorAttributeName:accent, NSFontAttributeName:[NSFont fontWithName:@"Menlo-Bold" size:14]
+    }];
+    self.swapIssuer.imagePosition = NSImageRight;
+    self.swapIssuer.imageHugsTitle = YES;
+    self.swapIssuer.image = QSIssuerChevron(NO);
+    self.swapIssuer.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", self.swapLabel.stringValue, address];
+    [self.summary addSubview:self.swapIssuer];
+
+    QSDialogView *panel = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+    panel.wantsLayer = YES;
+    panel.layer.backgroundColor = QSColor(0x101418).CGColor;
+    panel.layer.borderColor = QSColor(0x465058).CGColor;
+    panel.layer.borderWidth = 1;
+    panel.layer.cornerRadius = 6;
+    panel.hidden = YES;
+    [self.summary addSubview:panel];
+    self.fullIssuer = QSText(@"", NSZeroRect, 13, QSColor(0xf8f9fa));
+    self.fullIssuer.font = [NSFont fontWithName:@"Menlo" size:13];
+    self.fullIssuer.selectable = NO;
+    [panel addSubview:self.fullIssuer];
+    self.issuerCopy = QSTextButton(@"", self, @selector(copySwapIssuer:), 14);
+    self.issuerCopy.image = QSCopyImage(NO, accent);
+    self.issuerCopy.imagePosition = NSImageOnly;
+    self.issuerCopy.toolTip = self.issuerCopy.accessibilityLabel = @"Copy issuer address";
+    self.issuerCopy.enabled = NO;
+    [panel addSubview:self.issuerCopy];
+}
+- (void)toggleSwapIssuer:(id)sender {
+    BOOL expand = self.fullIssuer.superview.hidden;
+    self.fullIssuer.superview.hidden = !expand;
+    self.issuerCopy.enabled = expand;
+    self.swapIssuer.image = QSIssuerChevron(expand);
+    [self resizeSubviewsWithOldSize:self.bounds.size];
+}
+- (void)copySwapIssuer:(id)sender {
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    [board setString:self.swapAddress forType:NSPasteboardTypeString];
+}
+- (CGFloat)layoutSwapIssuer:(CGFloat)y width:(CGFloat)width {
+    CGFloat buttonWidth = ceil(self.swapIssuer.attributedTitle.size.width) + 26;
+    CGFloat labelWidth = MAX(1, width - buttonWidth - 8);
+    CGFloat labelHeight = ceil([self.swapLabel.cell cellSizeForBounds:NSMakeRect(0, 0, labelWidth, CGFLOAT_MAX)].height);
+    CGFloat height = MAX(22, labelHeight);
+    self.swapLabel.frame = NSMakeRect(0, y + floor((height - labelHeight) / 2), labelWidth, labelHeight);
+    self.swapIssuer.frame = NSMakeRect(width - buttonWidth, y, buttonWidth, height);
+    y += height;
+    NSView *panel = self.fullIssuer.superview;
+    if (!panel.hidden) {
+        CGFloat textWidth = MAX(1, width - 56);
+        CGFloat groupWidth = [@"AAAAA " sizeWithAttributes:@{NSFontAttributeName:self.fullIssuer.font}].width;
+        NSUInteger columns = MIN(6, MAX(1, floor(textWidth / groupWidth)));
+        NSMutableString *groups = [NSMutableString string];
+        for (NSUInteger i = 0; i < 12; i++) {
+            if (i) [groups appendString:i % columns ? @" " : @"\n"];
+            [groups appendString:[self.swapAddress substringWithRange:NSMakeRange(i * 5, 5)]];
+        }
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:groups attributes:@{
+            NSFontAttributeName:self.fullIssuer.font, NSForegroundColorAttributeName:QSColor(0xf8f9fa)
+        }];
+        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(0, 5)];
+        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(text.length - 5, 5)];
+        self.fullIssuer.attributedStringValue = text;
+        CGFloat h = ceil([self.fullIssuer.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
+        panel.frame = NSMakeRect(0, y + 8, width, h + 18);
+        self.fullIssuer.frame = NSMakeRect(12, 9, textWidth, h);
+        self.issuerCopy.frame = NSMakeRect(width - 38, floor((h + 18 - 30) / 2), 30, 30);
+        y = NSMaxY(panel.frame);
+    }
+    return y + 16;
+}
 - (void)revealProfileFile:(id)sender {
     (void)sender;
     QSSecurityDialog *owner = self.owner;
@@ -1384,6 +1501,7 @@ static NSView *QSReviewDivider(NSView *parent) {
 - (void)begin {
     [super begin];
     self.issuer.focusRingType = NSFocusRingTypeExterior;
+    self.swapIssuer.focusRingType = self.issuerCopy.focusRingType = NSFocusRingTypeExterior;
 }
 - (void)openIssuer:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:self.issuerURL];
@@ -1415,10 +1533,12 @@ static NSView *QSReviewDivider(NSView *parent) {
     self.confirm.alphaValue = 1;
 }
 - (BOOL)handleDialogEvent:(NSEvent *)event {
-    if (self.issuer && event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)
-        && [self focusedView] == self.issuer) {
-        [self.issuer performClick:nil];
-        return YES;
+    if (event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)) {
+        NSView *focused = [self focusedView];
+        if (focused && (focused == self.issuer || focused == self.swapIssuer || focused == self.issuerCopy)) {
+            [(NSButton *)focused performClick:nil];
+            return YES;
+        }
     }
     return [super handleDialogEvent:event];
 }
@@ -1457,12 +1577,27 @@ static NSView *QSReviewDivider(NSView *parent) {
             CGFloat badgeWidth = self.side ? ceil([self.side.stringValue sizeWithAttributes:@{NSFontAttributeName:self.side.font}].width) + 24 : 0;
             CGFloat pairWidth = MAX(1, width - (self.side ? badgeWidth + 12 : 0));
             CGFloat pairHeight = ceil([self.pair.cell cellSizeForBounds:NSMakeRect(0, 0, pairWidth, CGFLOAT_MAX)].height);
-            CGFloat headingHeight = MAX(pairHeight, self.side ? 24 : 0);
+            CGFloat headingHeight = MAX(pairHeight, (self.side || self.ipoBadge) ? 24 : 0);
             self.pair.frame = NSMakeRect(0, (headingHeight - pairHeight) / 2, pairWidth, pairHeight);
             if (self.side) {
                 self.side.superview.frame = NSMakeRect(width - badgeWidth, (headingHeight - 24) / 2, badgeWidth, 24);
                 CGFloat textHeight = ceil([self.side.cell cellSizeForBounds:NSMakeRect(0, 0, badgeWidth, CGFLOAT_MAX)].height);
                 self.side.frame = NSMakeRect(0, floor((24 - textHeight) / 2), badgeWidth, textHeight);
+            }
+            if (self.ipoBadge) {
+                CGFloat offset = ceil([self.pair.stringValue sizeWithAttributes:@{NSFontAttributeName:self.pair.font}].width) + 10;
+                CGFloat w = MIN(width, ceil(self.ipoBadge.cell.cellSize.width) + 16);
+                CGFloat top = floor((headingHeight - 24) / 2);
+                if (offset + w > width) {
+                    offset = 0;
+                    top = headingHeight + 4;
+                    headingHeight = top + 24;
+                } else {
+                    [self.pair setFrameSize:NSMakeSize(offset - 2, pairHeight)];
+                }
+                self.ipoBadge.superview.frame = NSMakeRect(offset, top, w, 24);
+                CGFloat h = ceil(self.ipoBadge.cell.cellSize.height);
+                self.ipoBadge.frame = NSMakeRect(0, floor((24 - h) / 2), w, h);
             }
             if (self.issuer) {
                 CGFloat offset = ceil([self.pair.stringValue sizeWithAttributes:@{NSFontAttributeName:self.pair.font}].width) + 8;
@@ -1484,6 +1619,7 @@ static NSView *QSReviewDivider(NSView *parent) {
             }
             rowY = headingHeight + 20;
         }
+        if (self.swapIssuer) rowY = [self layoutSwapIssuer:rowY width:width];
         for (NSUInteger index = 0; index < self.summaryLabels.count; index++) {
             if (index > 0) rowY += 16;
             if (index == self.summaryDividerIndex) {
@@ -1621,7 +1757,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             NSButton *cancel, *confirm;
             NSButton *close = nil;
             NSButton *locateFile = nil;
-            NSButton *issuer = nil;
+            NSButton *issuer = nil, *issuerCopy = nil;
             if (password && [config[@"recovery"] boolValue]) {
                 QSRecoveryPasswordOverlay *recovery = [[QSRecoveryPasswordOverlay alloc] initWithParent:parent owner:dialog config:config];
                 overlay = recovery;
@@ -1639,7 +1775,8 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
                 confirm = review.confirm;
                 close = review.close;
                 locateFile = review.locateFile;
-                issuer = review.issuer;
+                issuer = review.issuer ?: review.swapIssuer;
+                issuerCopy = review.issuerCopy;
             }
             if (!overlay) return -1;
             overlay.backgroundView = transaction ? background : nil;
@@ -1649,6 +1786,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             if (close) [focus addObject:close];
             if (locateFile) [focus addObject:locateFile];
             if (issuer) [focus addObject:issuer];
+            if (issuerCopy) [focus addObject:issuerCopy];
             [focus addObjectsFromArray:@[cancel, confirm]];
             overlay.focusViews = focus;
             overlay.initialFocus = dialog.password ?: cancel;

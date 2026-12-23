@@ -78,10 +78,10 @@ static const CGFloat QSSeedRowHeight = 42;
 }
 @end
 
-static NSImage *QSSeedCopyImage(BOOL copied) {
+static NSImage *QSCopyImage(BOOL copied, NSColor *stroke) {
     return [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         (void)rect;
-        [QSColor(copied ? 0x66f6ff : 0xadb5bd) setStroke];
+        [stroke setStroke];
         NSBezierPath *path = [NSBezierPath bezierPath];
         if (copied) {
             [path moveToPoint:NSMakePoint(3, 9)];
@@ -152,7 +152,7 @@ static NSImage *QSSeedCopyImage(BOOL copied) {
     owner.revealButton.imageHugsTitle = YES;
     owner.verifyButton = QSTextButton(@"Verify seed", owner, @selector(verify:), 13);
     self.confirm = QSWorkspacePrimaryButton(@"Done", owner, @selector(accept:));
-    self.seedCopyIcon = QSSeedCopyImage(NO);
+    self.seedCopyIcon = QSCopyImage(NO, QSColor(0xadb5bd));
     self.seedCopyButton = [NSButton buttonWithImage:self.seedCopyIcon target:owner action:@selector(copySeed:)];
     self.seedCopyButton.bordered = NO;
     self.seedCopyButton.imagePosition = NSImageOnly;
@@ -317,7 +317,7 @@ static NSImage *QSSeedCopyImage(BOOL copied) {
         NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
         [pasteboard clearContents];
         if ([pasteboard setString:seed forType:NSPasteboardTypeString]) {
-            sender.image = QSSeedCopyImage(YES);
+            sender.image = QSCopyImage(YES, QSColor(0x66f6ff));
             sender.toolTip = @"Seed copied";
         } else {
             sender.toolTip = @"Could not copy seed";

@@ -17,10 +17,18 @@ impl Side {
     }
 }
 
+pub(super) struct SwapIssuer {
+    pub label: String,
+    pub address: String,
+    pub expanded: std::cell::Cell<bool>,
+}
+
 pub(super) struct Review {
     pub title: String,
     pub headline: String,
     pub side: Option<Side>,
+    pub ipo_badge: Option<String>,
+    pub swap_issuer: Option<SwapIssuer>,
     pub issuer: Option<super::OrderIssuer>,
     /// `None` until Rust has the indexer answer for a QX order.
     pub listing: std::cell::Cell<Option<super::Listing>>,
@@ -94,6 +102,8 @@ impl Review {
         let mut fee = None;
         let mut attached_shown = false;
         let mut side = None;
+        let mut ipo_badge = None;
+        let mut swap_issuer = None;
         let mut title_case = false;
         let mut footer_divider = true;
         let escrow = matches!(
@@ -172,6 +182,11 @@ impl Review {
             SwapExactQuForAssets | SwapQuForExactAssets | SwapExactAssetsForQu
             | SwapAssetsForExactQu => {
                 let asset = field("Asset")?;
+                swap_issuer = Some(SwapIssuer {
+                    label: format!("{asset} issuer"),
+                    address: field("Asset issuer")?.into(),
+                    expanded: Default::default(),
+                });
                 let from_qu = matches!(kind, SwapExactQuForAssets | SwapQuForExactAssets);
                 match kind {
                     SwapExactQuForAssets => {
@@ -290,11 +305,8 @@ impl Review {
                     row("Transaction amount", amount_qu("QUBIC"));
                 }
                 attached_shown = true;
-                (
-                    "Place bid".into(),
-                    format!("IPO bid · Contract #{contract}"),
-                    "Place bid".into(),
-                )
+                ipo_badge = Some(format!("Contract #{contract}"));
+                ("Place bid".into(), "IPO bid".into(), "Place bid".into())
             }
             CreateQSwapPool => {
                 let asset = field("Asset")?;
@@ -404,6 +416,8 @@ impl Review {
             title,
             headline,
             side,
+            ipo_badge,
+            swap_issuer,
             issuer: super::order_issuer(summary)?,
             listing: Default::default(),
             rows,
@@ -440,7 +454,10 @@ mod tests {
             name,
             review.title,
             review.headline,
-            review.side.map_or("", Side::label),
+            review
+                .ipo_badge
+                .as_deref()
+                .unwrap_or_else(|| review.side.map_or("", Side::label)),
             review.rows,
             review.divider,
             review.footer_divider,
@@ -521,6 +538,17 @@ mod tests {
             }
             let review = Review::from_summary(&summary).unwrap();
             assert_eq!(review.issuer.is_some(), review.side.is_some(), "{name}");
+            if name.starts_with("Swap") {
+                let issuer = review.swap_issuer.as_ref().unwrap();
+                assert_eq!(issuer.label, "QMINE issuer");
+                assert_eq!(
+                    issuer.address,
+                    "BZBQFLLBNCXEMGLOBHUVFTLUPLVCPQUASSILFABOFFBCADQSSUPNWLZBQEXK"
+                );
+                assert!(!issuer.expanded.get());
+            } else {
+                assert!(review.swap_issuer.is_none(), "{name}");
+            }
             assert_eq!(appkit_terms(name, review), terms, "{name}");
 
             if summary.kind == Kind::PlaceAskOrder {

@@ -16,7 +16,7 @@ struct ControlWidget {
     widget: gtk::Widget,
     label: Option<gtk::Label>,
     caption: Option<gtk::Label>,
-    icon_color: Option<Rc<Cell<u32>>>,
+    icon: Option<Rc<Cell<(Icon, u32)>>>,
     css: gtk::CssProvider,
     control: Option<Control>,
     bounds: Cell<Rect>,
@@ -362,7 +362,11 @@ impl Dialog {
             |text, font, width| {
                 let layout = self.stage.create_pango_layout(Some(text));
                 let mut desc = pango::FontDescription::new();
-                desc.set_family("Liberation Sans,sans-serif");
+                desc.set_family(if font.mono {
+                    "monospace"
+                } else {
+                    "Liberation Sans,sans-serif"
+                });
                 desc.set_absolute_size(f64::from(font.size * pango::SCALE));
                 desc.set_weight(if font.bold {
                     pango::Weight::Semibold
@@ -417,13 +421,22 @@ impl Dialog {
             slot.widget.set_size_request(item.rect.w, item.rect.h);
             if let Some(label) = &slot.label {
                 label.set_text(&item.title);
+                if item.control == Some(Control::CopyIssuer) {
+                    // Keep the first and last five letters the same cyan as the short address.
+                    let attrs = literal_wrap();
+                    let mut middle = pango::AttrColor::new_foreground(0xf8f8, 0xf9f9, 0xfafa);
+                    middle.set_start_index(5);
+                    middle.set_end_index(item.title.len() as u32 - 5);
+                    attrs.insert(middle);
+                    label.set_attributes(Some(&attrs));
+                }
             }
             if let (Some(caption), Some(text)) = (&slot.caption, &item.caption) {
                 caption.set_text(text);
             }
             let color = item.color;
-            if let Some(icon) = &slot.icon_color {
-                icon.set(color);
+            if let (Some(paint), Some(icon)) = (&slot.icon, item.icon) {
+                paint.set((icon, color));
                 slot.widget.queue_draw();
             }
             let size = item.font.size;
@@ -444,12 +457,19 @@ impl Dialog {
                 "0 14px"
             } else if matches!(item.icon, Some(Icon::Arrow)) {
                 "0 18px"
+            } else if item.control == Some(Control::CopyIssuer) {
+                "0 12px"
             } else if item.control == Some(Control::Issuer) {
                 "0 6px"
             } else {
                 "0"
             };
-            let rule = format!("* {{ font-family: \"Liberation Sans\", sans-serif; font-size: {size}px; font-weight: {weight};
+            let family = if item.font.mono {
+                "monospace"
+            } else {
+                "\"Liberation Sans\", sans-serif"
+            };
+            let rule = format!("* {{ font-family: {family}; font-size: {size}px; font-weight: {weight};
                 color: #{color:06x}; min-width: 0; min-height: 0; padding: 0; margin: 0; box-shadow: none;
                 text-shadow: none; background-image: none; outline-offset: -3px; }}
                 button, entry, .native-term {{ background-color: {fill}; border: {border}; border-radius: {radius}px; padding: {padding}; }}
@@ -467,7 +487,7 @@ impl Dialog {
     fn create_control(self: &Rc<Self>, item: &Item) -> ControlWidget {
         let mut label = None;
         let mut caption = None;
-        let mut icon_color = None;
+        let mut paint = None;
         let widget: gtk::Widget = match item.control {
             Some(Control::Password) => {
                 let entry = gtk::Entry::new();
@@ -481,8 +501,11 @@ impl Dialog {
             Some(control) => {
                 let button = gtk::Button::new();
                 let text = make_label(item.align);
-                let horizontal = matches!(control, Control::Clock)
-                    || matches!(item.icon, Some(Icon::Arrow | Icon::ExternalLink));
+                let trailing_icon = matches!(
+                    item.icon,
+                    Some(Icon::Arrow | Icon::ExternalLink | Icon::Chevron(_) | Icon::Copy)
+                );
+                let horizontal = control == Control::Clock || trailing_icon;
                 let orientation = if horizontal {
                     gtk::Orientation::Horizontal
                 } else {
@@ -499,11 +522,11 @@ impl Dialog {
                     text.set_attributes(Some(&attributes));
                 }
                 if let Some(icon) = item.icon {
-                    let (area, color) = icon_widget(icon, item.color);
-                    icon_color = Some(color);
+                    let (area, state) = icon_widget(icon, item.color);
+                    paint = Some(state);
                     if matches!(icon, Icon::Close) {
                         body.add(&area);
-                    } else if matches!(icon, Icon::Arrow | Icon::ExternalLink) {
+                    } else if trailing_icon {
                         body.pack_start(&text, true, true, 0);
                         body.pack_end(&area, false, false, 0);
                     } else {
@@ -585,7 +608,7 @@ impl Dialog {
             widget,
             label,
             caption,
-            icon_color,
+            icon: paint,
             css,
             control: item.control,
             bounds: Cell::new(item.rect),
@@ -678,9 +701,13 @@ impl Dialog {
             }
             keys::Return | keys::KP_Enter => match focused {
                 Some(Control::Password) => self.activate(Control::Confirm),
-                Some(control @ (Control::Issuer | Control::Clock | Control::Timeout(_))) => {
-                    self.activate(control)
-                }
+                Some(
+                    control @ (Control::Issuer
+                    | Control::ToggleIssuer
+                    | Control::CopyIssuer
+                    | Control::Clock
+                    | Control::Timeout(_)),
+                ) => self.activate(control),
                 _ => {}
             },
             keys::space if matches!(focused, Some(Control::Clock | Control::Timeout(_))) => {
@@ -694,6 +721,19 @@ impl Dialog {
     fn activate(self: &Rc<Self>, control: Control) {
         match control {
             Control::Issuer => self.card.open_issuer(),
+            Control::ToggleIssuer => {
+                if let Some(issuer) = self.card.swap_issuer() {
+                    issuer.expanded.set(!issuer.expanded.get());
+                    if let Err(error) = self.layout() {
+                        self.finish(Err(error));
+                    }
+                }
+            }
+            Control::CopyIssuer => {
+                if let Some(issuer) = self.card.swap_issuer() {
+                    gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&issuer.address);
+                }
+            }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
             Control::Clock => self.set_picker(!self.picker.get(), true),
             Control::Timeout(choice) => {
@@ -768,7 +808,7 @@ unsafe extern "C" fn place_viewport(
     1
 }
 
-fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
+fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<(Icon, u32)>>) {
     let area = gtk::DrawingArea::new();
     if matches!(icon, Icon::ExternalLink) {
         area.set_size_request(11, 11);
@@ -777,10 +817,11 @@ fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
         area.set_size_request(22, 22);
     }
     area.set_halign(gtk::Align::Center);
-    let color = Rc::new(Cell::new(rgb));
-    let paint_color = color.clone();
+    let state = Rc::new(Cell::new((icon, rgb)));
+    let paint = state.clone();
     area.connect_draw(move |_, cr| {
-        let [r, g, b, _] = paint_color.get().rotate_left(8).to_be_bytes();
+        let (icon, rgb) = paint.get();
+        let [r, g, b, _] = rgb.rotate_left(8).to_be_bytes();
         cr.set_source_rgb(
             f64::from(r) / 255.0,
             f64::from(g) / 255.0,
@@ -801,6 +842,21 @@ fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
                 cr.move_to(12.0, 5.0);
                 cr.line_to(18.0, 11.0);
                 cr.line_to(12.0, 17.0);
+            }
+            Icon::Chevron(expanded) => {
+                let (end, tip) = if expanded { (13., 8.) } else { (9., 14.) };
+                cr.move_to(6., end);
+                cr.line_to(11., tip);
+                cr.line_to(16., end);
+            }
+            Icon::Copy => {
+                cr.set_line_join(gtk::cairo::LineJoin::Round);
+                cr.rectangle(8., 8., 10., 10.);
+                cr.move_to(5., 14.);
+                cr.line_to(3., 14.);
+                cr.line_to(3., 3.);
+                cr.line_to(14., 3.);
+                cr.line_to(14., 5.);
             }
             Icon::ExternalLink => {
                 cr.set_line_width(1.1);
@@ -836,7 +892,7 @@ fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<u32>>) {
         let _ = cr.stroke();
         glib::Propagation::Stop
     });
-    (area, color)
+    (area, state)
 }
 
 fn literal_wrap() -> pango::AttrList {

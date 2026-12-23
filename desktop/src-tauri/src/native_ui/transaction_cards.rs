@@ -38,6 +38,13 @@ impl Card {
         }
     }
 
+    fn swap_issuer(&self) -> Option<&super::presentation::SwapIssuer> {
+        match self {
+            Card::Review(review) => review.swap_issuer.as_ref(),
+            Card::Password { .. } => None,
+        }
+    }
+
     fn open_issuer(&self) {
         let Card::Review(review) = self else { return };
         let Some(issuer) = &review.issuer else { return };

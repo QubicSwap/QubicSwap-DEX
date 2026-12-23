@@ -18,6 +18,7 @@ const HELP: &str =
 #[cfg(target_os = "linux")]
 const HELP: &str = "Until sign-out disables the inactivity timer. Sleep locks signing. Screen lock only locks signing if your desktop reports it to logind.";
 pub const WHITE: u32 = 0xf8f9fa;
+pub const ISSUER_CYAN: u32 = 0x66f6ff;
 pub const ACCENT: u32 = 0x36bed5;
 pub const BUY: u32 = 0x28a745;
 pub const SELL: u32 = 0xff6b6b;
@@ -61,6 +62,8 @@ pub enum Control {
     Password,
     Close,
     Issuer,
+    ToggleIssuer,
+    CopyIssuer,
     Cancel,
     Confirm,
     Clock,
@@ -71,11 +74,16 @@ pub enum Control {
 pub struct Font {
     pub size: i32,
     pub bold: bool,
+    pub mono: bool,
 }
 
 impl Font {
     pub fn new(size: i32, bold: bool) -> Self {
-        Self { size, bold }
+        Self {
+            size,
+            bold,
+            mono: false,
+        }
     }
 }
 
@@ -94,6 +102,8 @@ pub enum Icon {
     NoLock,
     Arrow,
     ExternalLink,
+    Chevron(bool),
+    Copy,
 }
 
 pub struct Item {
@@ -129,8 +139,20 @@ pub fn shift_focus(
     use Control::*;
     let mut controls = match card {
         Card::Password { .. } => vec![Password, Cancel, Confirm],
-        Card::Review(review) if review.issuer.is_some() => vec![Close, Issuer, Cancel, Confirm],
-        Card::Review(_) => vec![Close, Cancel, Confirm],
+        Card::Review(review) => {
+            let mut order = vec![Close];
+            if review.issuer.is_some() {
+                order.push(Issuer);
+            }
+            if let Some(issuer) = &review.swap_issuer {
+                order.push(ToggleIssuer);
+                if issuer.expanded.get() {
+                    order.push(CopyIssuer);
+                }
+            }
+            order.extend([Cancel, Confirm]);
+            order
+        }
     };
     if !card.ready() {
         controls.retain(|control| *control != Confirm);
@@ -235,8 +257,9 @@ pub fn arrange(
     };
     let mut picker = None;
     let mut picker_anchor = 0;
-    // Added after every other item so native controls keep their slots when Rust's answer arrives.
+    // Append optional details last so other controls keep their native slots.
     let mut listing_pill = None;
+    let mut issuer_panel = None;
     let compact = width < 640;
     let (card_width, card_height) = match card {
         Card::Password { profile, .. } => {
@@ -428,11 +451,18 @@ pub fn arrange(
                     })
                 .max(1);
                 // Keep the native label's hit area clear of the issuer button.
-                let label_width = review.issuer.as_ref().map_or(headline_width, |_| {
+                let label_width = if review.issuer.is_some() || review.ipo_badge.is_some() {
                     (measure(&review.headline, font, 0).0 + 2).min(headline_width)
-                });
+                } else {
+                    headline_width
+                };
                 let headline_height = measure(&review.headline, font, label_width).1;
-                let row_height = headline_height.max(if badge_width == 0 { 0 } else { 24 });
+                let row_height =
+                    headline_height.max(if badge_width > 0 || review.ipo_badge.is_some() {
+                        24
+                    } else {
+                        0
+                    });
                 out.text(
                     &review.headline,
                     14,
@@ -471,6 +501,20 @@ pub fn arrange(
                 }
                 let top = y;
                 y += row_height;
+                if let Some(text) = &review.ipo_badge {
+                    let width = (measure(text, Font::new(13, true), 0).0 + 16).min(inner);
+                    let offset = label_width + 8;
+                    let rect = if offset + width <= inner {
+                        Rect::new(inset + offset, top + (row_height - 24) / 2, width, 24)
+                    } else {
+                        y += 28;
+                        Rect::new(inset, y - 24, width, 24)
+                    };
+                    out.text(text, 13, true, ISSUER_CYAN, Align::Center, rect);
+                    let badge = out.items.last_mut().unwrap();
+                    badge.fill = Some(0x2e353d);
+                    badge.radius = 6;
+                }
                 if let Some(issuer) = &review.issuer {
                     let issuer_font = Font::new(10, false);
                     let width = (measure(&issuer.label, issuer_font, 0).0 + 12 + 4 + 11).min(inner);
@@ -500,6 +544,57 @@ pub fn arrange(
                     }
                 }
                 y += 20;
+            }
+            if let Some(issuer) = &review.swap_issuer {
+                let address = &issuer.address;
+                let short = format!("{}…{}", &address[..5], &address[55..]);
+                let font = Font {
+                    size: 14,
+                    bold: true,
+                    mono: true,
+                };
+                let width = measure(&short, font, 0).0 + 30;
+                let label_w = (inner - width - 8).max(1);
+                let label_h = measure(&issuer.label, Font::new(14, false), label_w).1;
+                let height = label_h.max(22);
+                out.text(
+                    &issuer.label,
+                    14,
+                    false,
+                    0xadb5bd,
+                    Align::Left,
+                    Rect::new(inset, y + (height - label_h) / 2, label_w, label_h),
+                );
+                let button = out.button(
+                    ToggleIssuer,
+                    &short,
+                    Rect::new(w - inset - width, y, width, height),
+                );
+                button.color = ISSUER_CYAN;
+                button.font = font;
+                button.icon = Some(Icon::Chevron(issuer.expanded.get()));
+                button.hint = Some(format!("{}, {address}", issuer.label));
+                y += height;
+                if issuer.expanded.get() {
+                    let font = Font {
+                        size: 13,
+                        bold: false,
+                        mono: true,
+                    };
+                    let text_width = (inner - 56).max(1);
+                    let columns = (text_width / measure("AAAAA ", font, 0).0).clamp(1, 6) as usize;
+                    let mut text = String::new();
+                    for group in 0..12 {
+                        if group > 0 {
+                            text.push(if group % columns == 0 { '\n' } else { ' ' });
+                        }
+                        text.push_str(&address[group * 5..group * 5 + 5]);
+                    }
+                    let h = measure(&text, font, text_width).1 + 18;
+                    issuer_panel = Some((text, font, Rect::new(inset, y + 8, inner, h)));
+                    y += 8 + h;
+                }
+                y += 16;
             }
             for (index, (label, value)) in review.rows.iter().enumerate() {
                 if index != 0 {
@@ -627,6 +722,17 @@ pub fn arrange(
             (w, confirm_box.bottom() + 24)
         }
     };
+    if let Some((text, font, rect)) = issuer_panel {
+        let panel = out.button(CopyIssuer, &text, rect);
+        panel.hint = Some("Copy issuer address".into());
+        panel.align = Align::Left;
+        panel.font = font;
+        panel.icon = Some(Icon::Copy);
+        panel.color = ISSUER_CYAN;
+        panel.fill = Some(0x101418);
+        panel.border = Some(0x465058);
+        panel.radius = 6;
+    }
     if let Some((text, rect)) = listing_pill {
         out.text(text, 10, true, 0xff7b8a, Align::Center, rect);
         let pill = out.items.last_mut().unwrap();

@@ -56,6 +56,37 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+unsafe fn copy_issuer(owner: HWND, address: &str) {
+    use windows_sys::Win32::{
+        Foundation::GlobalFree,
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        },
+    };
+    const CF_UNICODETEXT: u32 = 13;
+    let text = wide(address);
+    let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()));
+    if memory.is_null() {
+        return;
+    }
+    let ptr = GlobalLock(memory).cast::<u16>();
+    if !ptr.is_null() {
+        ptr.copy_from_nonoverlapping(text.as_ptr(), text.len());
+        GlobalUnlock(memory);
+        if OpenClipboard(owner) != 0 {
+            let copied =
+                EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+            CloseClipboard();
+            if copied {
+                // Windows owns the allocation after SetClipboardData succeeds.
+                return;
+            }
+        }
+    }
+    GlobalFree(memory);
+}
+
 fn color(rgb: u32) -> u32 {
     (rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16)
 }
@@ -604,7 +635,9 @@ impl Dialog {
             }
             VK_RETURN => match focused {
                 Some(Password) => self.activate(Confirm),
-                Some(control @ (Issuer | Clock | Timeout(_))) => self.activate(control),
+                Some(control @ (Issuer | ToggleIssuer | CopyIssuer | Clock | Timeout(_))) => {
+                    self.activate(control)
+                }
                 _ => {}
             },
             _ => return false,
@@ -615,6 +648,19 @@ impl Dialog {
     unsafe fn activate(&self, control: Control) {
         match control {
             Control::Issuer => self.card.open_issuer(),
+            Control::ToggleIssuer => {
+                if let Some(issuer) = self.card.swap_issuer() {
+                    issuer.expanded.set(!issuer.expanded.get());
+                    if let Err(error) = self.layout() {
+                        self.finish(Err(error));
+                    }
+                }
+            }
+            Control::CopyIssuer => {
+                if let Some(issuer) = self.card.swap_issuer() {
+                    copy_issuer(self.surface, &issuer.address);
+                }
+            }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
             Control::Clock => self.set_picker(!self.picker.get(), true),
             Control::Timeout(choice) => {
@@ -871,6 +917,15 @@ impl Dialog {
                     text_area.right = text_area.left + width;
                     x
                 }
+                Some(Control::ToggleIssuer) => {
+                    text_area.right -= icon_size + self.px(4);
+                    area.right - icon_size
+                }
+                Some(Control::CopyIssuer) => {
+                    text_area.left += self.px(12);
+                    text_area.right -= self.px(44);
+                    area.right - self.px(12) - icon_size
+                }
                 Some(Control::Issuer) => {
                     text_area.right -= icon_size + self.px(4);
                     area.right - self.px(6) - icon_size
@@ -902,6 +957,40 @@ impl Dialog {
             self.text_height(dc, text, caption_font, line_width)
         });
         text_area.top += ((area.bottom - text_area.top - title_h - caption_h) / 2).max(0);
+        if item.control == Some(Control::CopyIssuer) {
+            self.with_font(dc, item.font, || {
+                SetBkMode(dc, TRANSPARENT as i32);
+                let h = text_size(dc, "Mg").cy;
+                let mut index = 0;
+                for (row, line) in wrap_text(dc, &item.title, line_width.max(1))
+                    .iter()
+                    .enumerate()
+                {
+                    let mut x = text_area.left;
+                    for group in line.split_whitespace() {
+                        SetTextColor(
+                            dc,
+                            color(if index == 0 || index == 11 {
+                                ISSUER_CYAN
+                            } else {
+                                WHITE
+                            }),
+                        );
+                        let text = wide(group);
+                        TextOutW(
+                            dc,
+                            x,
+                            text_area.top + h * row as i32,
+                            text.as_ptr(),
+                            text.len() as i32 - 1,
+                        );
+                        x += text_size(dc, group).cx + text_size(dc, " ").cx;
+                        index += 1;
+                    }
+                }
+            });
+            return;
+        }
         self.draw_text(
             dc,
             &item.title,
@@ -970,6 +1059,15 @@ impl Dialog {
                 line(&[(4, 11), (18, 11)]);
                 line(&[(12, 5), (18, 11), (12, 17)]);
             }
+            Icon::Chevron(expanded) => {
+                let (end, tip) = if expanded { (13, 8) } else { (9, 14) };
+                line(&[(6, end), (11, tip), (16, end)]);
+            }
+            Icon::Copy => {
+                let (x1, y1, x2, y2) = shape(8, 8, 19, 19);
+                RoundRect(dc, x1, y1, x2, y2, self.px(3), self.px(3));
+                line(&[(5, 14), (3, 14), (3, 3), (14, 3), (14, 5)]);
+            }
             Icon::ExternalLink => {
                 line(&[(2, 9), (9, 2)]);
                 line(&[(2, 2), (9, 2), (9, 9)]);
@@ -1010,7 +1108,7 @@ impl Dialog {
             ANTIALIASED_QUALITY as u32,
             DEFAULT_PITCH as u32,
             // Arial shares the GTK card's Liberation Sans metrics.
-            wide("Arial").as_ptr(),
+            wide(if font.mono { "Consolas" } else { "Arial" }).as_ptr(),
         )
     }
 
