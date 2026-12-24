@@ -933,6 +933,7 @@ pub async fn wallet_sign(
     state: State<'_, WalletState>,
     transaction: String,
     tick_offset: Option<u32>,
+    qswap_preview: Option<native_ui::QswapPreview>,
 ) -> Result<Option<String>, String> {
     authorized(window.label(), &["main"])?;
     let bytes = input::decode_transaction(&transaction)?;
@@ -989,13 +990,19 @@ pub async fn wallet_sign(
             .clone();
         let review_app = app.clone();
         let review_id = request_id.clone();
-        if !native_ui::approve(&window.window(), &summary, &authority, move || {
-            review_app
-                .state::<WalletState>()
-                .wallet()?
-                .review_for_confirmation(&review_id, generation)?;
-            Ok(())
-        })
+        if !native_ui::approve(
+            &window.window(),
+            &summary,
+            qswap_preview.as_ref(),
+            &authority,
+            move || {
+                review_app
+                    .state::<WalletState>()
+                    .wallet()?
+                    .review_for_confirmation(&review_id, generation)?;
+                Ok(())
+            },
+        )
         .await?
         {
             return Ok(None);

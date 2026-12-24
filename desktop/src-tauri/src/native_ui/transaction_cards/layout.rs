@@ -877,6 +877,10 @@ pub fn arrange(
                     out.line(inset, y, inner);
                     y += 17;
                 }
+                if label.is_empty() {
+                    y += out.label(value, Font::new(12, false), 0xfde68a, inset, y, inner);
+                    continue;
+                }
                 let strong = review.emphasis(index);
                 let label_font = Font::new(14, strong);
                 let value_font = Font::new(14, true);
@@ -897,11 +901,20 @@ pub fn arrange(
                 let label_h = measure(label, label_font, label_width).1;
                 let value_h = measure(value, value_font, value_width).1;
                 let row_h = (if identity { 34 } else { 20 }).max(label_h).max(value_h);
+                let (label_color, value_color) = match label.as_str() {
+                    "Price impact high" => (SELL, SELL),
+                    "Price impact" => (0xadb5bd, review.impact_color.unwrap_or(WHITE)),
+                    _ if label.starts_with("Estimated ") && label.ends_with(" out") => {
+                        (0xadb5bd, ISSUER_CYAN)
+                    }
+                    _ if strong => (WHITE, WHITE),
+                    _ => (0xadb5bd, WHITE),
+                };
                 out.text(
                     label,
                     14,
                     strong,
-                    if strong { WHITE } else { 0xadb5bd },
+                    label_color,
                     Align::Left,
                     Rect::new(inset, y + (row_h - label_h) / 2, label_width, label_h),
                 );
@@ -909,7 +922,7 @@ pub fn arrange(
                     value,
                     14,
                     true,
-                    WHITE,
+                    value_color,
                     Align::Right,
                     Rect::new(
                         w - inset - value_width,

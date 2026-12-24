@@ -1271,36 +1271,22 @@ static NSAttributedString *QSTransferPreview(NSString *address, CGFloat width) {
         } else if ([kind hasPrefix:@"Swap "]) {
             self.heading.stringValue = @"Swap Confirmation";
             self.swapAddress = terms[@"Asset issuer"];
-            BOOL fromQu = [kind isEqualToString:@"Swap exact QU for assets"] || [kind isEqualToString:@"Swap QU for exact assets"];
-            confirmTitle = [@"Swap " stringByAppendingString:fromQu ? @"QUS" : asset];
-            headline = [NSString stringWithFormat:@"%@ → %@", fromQu ? @"QUS" : asset, fromQu ? asset : @"QUS"];
-            if (fromQu) {
-                number([kind isEqualToString:@"Swap exact QU for assets"] ? @"QU sent (including execution fee)" : @"Max QU sent (including execution fee)", @"Amount (QU)", @"QUS");
-                number([kind isEqualToString:@"Swap exact QU for assets"] ? @"Min. received" : @"You receive", [kind isEqualToString:@"Swap exact QU for assets"] ? @"Minimum assets received" : @"Exact assets received", asset);
-                attachedAmountShown = YES;
-            } else {
-                BOOL exactAssets = [kind isEqualToString:@"Swap exact assets for QU"];
-                number(exactAssets ? @"You pay" : @"Max. sold", exactAssets ? @"Assets sent" : @"Maximum assets sent", asset);
-                number(exactAssets ? @"Min. received" : @"You receive", exactAssets ? @"Minimum QU received" : @"Exact QU received", @"QUS");
-                if ([terms[@"Amount (QU)"] isEqualToString:@"100000"]) fee = quantity(@"Amount (QU)", @"QUS execution");
-            }
+            NSDictionary *swap = config[@"swap"];
+            confirmTitle = swap[@"confirm"];
+            headline = swap[@"headline"];
+            for (NSArray *term in swap[@"rows"]) row(term[0], term[1]);
+            fee = swap[@"fee"];
+            attachedAmountShown = [swap[@"from_qu"] boolValue];
         } else if ([kind isEqualToString:@"Add liquidity"] || [kind isEqualToString:@"Remove liquidity"]) {
             BOOL add = [kind isEqualToString:@"Add liquidity"];
             self.swapAddress = terms[@"Asset issuer"];
             self.heading.stringValue = add ? @"Add Liquidity" : @"Remove Liquidity";
             headline = [asset stringByAppendingString:@"/QUS"];
             confirmTitle = add ? [@"Add " stringByAppendingString:asset] : @"Remove";
-            if (add) {
-                number(@"QU sent (including execution fee)", @"Amount (QU)", @"QUS"); attachedAmountShown = YES;
-                number(@"Asset deposit", @"Asset deposit", asset);
-                number(@"Min. QUS", @"Minimum QU deposit", @"QUS");
-                number([@"Min. " stringByAppendingString:asset], @"Minimum asset deposit", asset);
-            } else {
-                number(@"LP to burn", @"Liquidity shares burned", @"LP");
-                number(@"Min. QUS", @"Minimum QU received", @"QUS");
-                number([@"Min. " stringByAppendingString:asset], @"Minimum assets received", asset);
-                if ([terms[@"Amount (QU)"] isEqualToString:@"100000"]) fee = quantity(@"Amount (QU)", @"QUS");
-            }
+            NSDictionary *liquidity = config[@"liquidity"];
+            for (NSArray *term in liquidity[@"rows"]) row(term[0], term[1]);
+            fee = liquidity[@"fee"];
+            attachedAmountShown = add;
         } else if ([kind isEqualToString:@"Transfer management rights"]) {
             self.heading.stringValue = @"Switch Contract";
             self.swapAddress = terms[@"Asset issuer"];
@@ -1436,8 +1422,14 @@ static NSAttributedString *QSTransferPreview(NSString *address, CGFloat width) {
         NSMutableArray *summaryLabels = [NSMutableArray array], *summaryValues = [NSMutableArray array];
         for (NSUInteger index = 0; index < rowNames.count; index++) {
             NSString *name = rowNames[index];
-            BOOL emphasized = index == self.summaryDividerIndex || [rowNames[index] isEqualToString:@"Transaction amount"];
-            NSTextField *label = QSText(rowNames[index], NSZeroRect, 14, QSColor(emphasized ? 0xf8f9fa : 0xadb5bd));
+            BOOL emphasized = index == self.summaryDividerIndex || [name isEqualToString:@"Transaction amount"]
+                || [name hasPrefix:@"You pay"] || [name hasPrefix:@"You receive"];
+            unsigned labelColor = emphasized ? 0xf8f9fa : 0xadb5bd;
+            unsigned valueColor = 0xf8f9fa;
+            if ([name hasPrefix:@"Estimated "] && [name hasSuffix:@" out"]) valueColor = 0x66f6ff;
+            if ([name hasPrefix:@"Price impact"]) valueColor = [config[@"swap"][@"impact_color"] unsignedIntValue];
+            if ([name isEqualToString:@"Price impact high"]) labelColor = valueColor;
+            NSTextField *label = QSText(name, NSZeroRect, 14, QSColor(labelColor));
             label.lineBreakMode = NSLineBreakByWordWrapping;
             [self.summary addSubview:label];
             [summaryLabels addObject:label];
@@ -1447,12 +1439,17 @@ static NSAttributedString *QSTransferPreview(NSString *address, CGFloat width) {
                 [summaryValues addObject:button];
                 continue;
             }
-            NSTextField *value = QSText(rowValues[index], NSZeroRect, 14, QSColor(0xf8f9fa));
+            NSTextField *value = QSText(rowValues[index], NSZeroRect, 14, QSColor(valueColor));
             if ([value.stringValue rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound)
                 value.lineBreakMode = NSLineBreakByWordWrapping;
             value.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
             if (emphasized) label.font = value.font;
             value.alignment = NSTextAlignmentRight;
+            if (!name.length) {
+                value.font = [NSFont systemFontOfSize:12];
+                value.textColor = QSColor(0xfde68a);
+                value.alignment = NSTextAlignmentLeft;
+            }
             [self.summary addSubview:value];
             [summaryValues addObject:value];
         }
@@ -1914,6 +1911,7 @@ static NSAttributedString *QSTransferPreview(NSString *address, CGFloat width) {
             NSString *text = value.stringValue;
             BOOL address = text.length == 60 && value.lineBreakMode == NSLineBreakByCharWrapping;
             CGFloat valueWidth = MAX(1, width - labelWidth - (compact && address ? 4 : 16));
+            if (!label.stringValue.length) valueWidth = width;
             if (address) {
                 NSDictionary *attributes = @{NSFontAttributeName:value.font};
                 // Tighten the field around two balanced address lines when the whole address cannot fit.

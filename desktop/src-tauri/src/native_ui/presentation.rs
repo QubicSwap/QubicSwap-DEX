@@ -42,6 +42,7 @@ pub(super) struct Review {
     pub cancel: &'static str,
     pub confirm: String,
     pub fee: Option<String>,
+    pub impact_color: Option<u32>,
 }
 
 fn quantity(number: u128, symbol: &str) -> String {
@@ -140,17 +141,15 @@ impl Review {
         [0, 1].map(|i| from[i] + (target[i] - from[i]) * eased)
     }
 
-    pub fn from_summary(summary: &Summary) -> Result<Self, String> {
+    pub fn from_summary(
+        summary: &Summary,
+        qswap_preview: Option<&super::QswapPreview>,
+    ) -> Result<Self, String> {
         use Kind::*;
 
         let kind = summary.kind;
         let field = |label: &str| super::review_field(summary, label);
-        let number = |label: &str| -> Result<u128, String> {
-            field(label)?
-                .parse::<u64>()
-                .map(u128::from)
-                .map_err(|_| format!("Invalid transaction review amount: {label}"))
-        };
+        let number = |label: &str| super::review_number(summary, label);
         let qty = |label: &str, symbol: &str| -> Result<String, String> {
             Ok(quantity(number(label)?, symbol))
         };
@@ -159,6 +158,7 @@ impl Review {
         let mut rows = Vec::new();
         let mut row = |label: &str, value: String| rows.push((label.to_owned(), value));
         let mut fee = None;
+        let mut impact_color = None;
         let mut attached_shown = false;
         let mut side = None;
         let mut ipo_badge = None;
@@ -239,64 +239,32 @@ impl Review {
             }
             SwapExactQuForAssets | SwapQuForExactAssets | SwapExactAssetsForQu
             | SwapAssetsForExactQu => {
-                let asset = field("Asset")?;
-                issuer_asset = Some(asset);
-                let from_qu = matches!(kind, SwapExactQuForAssets | SwapQuForExactAssets);
-                match kind {
-                    SwapExactQuForAssets => {
-                        row("QU sent (including execution fee)", amount_qu("QUS"));
-                        row("Min. received", qty("Minimum assets received", asset)?);
-                    }
-                    SwapQuForExactAssets => {
-                        row("Max QU sent (including execution fee)", amount_qu("QUS"));
-                        row("You receive", qty("Exact assets received", asset)?);
-                    }
-                    SwapExactAssetsForQu => {
-                        row("You pay", qty("Assets sent", asset)?);
-                        row("Min. received", qty("Minimum QU received", "QUS")?);
-                    }
-                    _ => {
-                        row("Max. sold", qty("Maximum assets sent", asset)?);
-                        row("You receive", qty("Exact QU received", "QUS")?);
-                    }
+                issuer_asset = Some(field("Asset")?);
+                let swap = super::swap::review(summary, qswap_preview)?;
+                for (label, value) in swap.rows {
+                    row(&label, value);
                 }
-                attached_shown = from_qu;
-                if !from_qu && amount == 100_000 {
-                    fee = Some(amount_qu("QUS execution"));
-                }
-                let (sent, received) = if from_qu {
-                    ("QUS", asset)
-                } else {
-                    (asset, "QUS")
-                };
-                (
-                    "Swap Confirmation".into(),
-                    format!("{sent} → {received}"),
-                    format!("Swap {sent}"),
-                )
+                attached_shown = swap.from_qu;
+                fee = swap.fee;
+                impact_color = swap.impact_color;
+                ("Swap Confirmation".into(), swap.headline, swap.confirm)
             }
             AddLiquidity | RemoveLiquidity => {
                 let asset = field("Asset")?;
                 issuer_asset = Some(asset);
-                let min_asset = format!("Min. {asset}");
+                let liquidity = super::liquidity::review(summary, qswap_preview)?;
+                for (label, value) in liquidity.rows {
+                    row(&label, value);
+                }
+                fee = liquidity.fee;
+                attached_shown = kind == AddLiquidity;
                 if kind == AddLiquidity {
-                    row("QU sent (including execution fee)", amount_qu("QUS"));
-                    row("Asset deposit", qty("Asset deposit", asset)?);
-                    row("Min. QUS", qty("Minimum QU deposit", "QUS")?);
-                    row(&min_asset, qty("Minimum asset deposit", asset)?);
-                    attached_shown = true;
                     (
                         "Add Liquidity".into(),
                         format!("{asset}/QUS"),
                         format!("Add {asset}"),
                     )
                 } else {
-                    row("LP to burn", qty("Liquidity shares burned", "LP")?);
-                    row("Min. QUS", qty("Minimum QU received", "QUS")?);
-                    row(&min_asset, qty("Minimum assets received", asset)?);
-                    if amount == 100_000 {
-                        fee = Some(amount_qu("QUS"));
-                    }
                     (
                         "Remove Liquidity".into(),
                         format!("{asset}/QUS"),
@@ -457,6 +425,7 @@ impl Review {
             divider,
             footer_divider,
             fee,
+            impact_color,
             cancel: if title_case { "Cancel" } else { "CANCEL" },
             confirm: if title_case {
                 confirm
@@ -468,7 +437,11 @@ impl Review {
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub fn emphasis(&self, index: usize) -> bool {
-        self.divider == Some(index) || self.rows[index].0 == "Transaction amount"
+        let label = self.rows[index].0.as_str();
+        self.divider == Some(index)
+            || label == "Transaction amount"
+            || label.starts_with("You pay")
+            || label.starts_with("You receive")
     }
 }
 
@@ -531,7 +504,7 @@ mod tests {
             bytes[80..112].copy_from_slice(&crate::keys::decode_identity(address).unwrap());
             bytes[112..117].copy_from_slice(symbol.as_bytes());
             let summary = crate::transaction::decode(&bytes, "order".into()).unwrap();
-            let review = Review::from_summary(&summary).unwrap();
+            let review = Review::from_summary(&summary, None).unwrap();
             // Approval stays disabled until Rust has the indexer answer.
             assert_eq!(review.listing.get(), None);
             let issuer = review.issuer.unwrap();
@@ -545,6 +518,53 @@ mod tests {
                 format!("https://explorer.qubic.org/network/address/{address}")
             );
         }
+    }
+
+    #[test]
+    fn add_liquidity_keeps_the_fee_and_limits_separate_from_the_quote() {
+        let mut draft = [0u8; 144];
+        draft[32] = 13;
+        draft[64..72].copy_from_slice(&100_100u64.to_le_bytes());
+        draft[76] = 4;
+        draft[78] = 64;
+        draft[80..112].fill(1);
+        draft[112..117].copy_from_slice(b"GARTH");
+        draft[120] = 14;
+        draft[128] = 99;
+        draft[136] = 13;
+        let summary = crate::transaction::decode(&draft, "add".into()).unwrap();
+        let preview = serde_json::from_value(json!({
+            "usedQu": "100", "usedAsset": "14", "estimatedLp": "36", "slippageBps": 50
+        }))
+        .unwrap();
+        let review = Review::from_summary(&summary, Some(&preview)).unwrap();
+        assert_eq!(review.swap_issuer.unwrap().label, "GARTH issuer");
+        assert_eq!(review.fee.as_deref(), Some("100,000 QUS"));
+        assert_eq!(
+            json!(review.rows),
+            json!([
+                ["You deposit", "100 QUS + 14 GARTH"],
+                ["Estimated LP minted", "36"],
+                ["Min QUS", "99 QUS"],
+                ["Min GARTH", "13 GARTH"],
+                ["Slippage used", "0.50%"],
+            ])
+        );
+
+        draft[120] = 15;
+        let partial = crate::transaction::decode(&draft, "partial".into()).unwrap();
+        let review = Review::from_summary(&partial, Some(&preview)).unwrap();
+        assert_eq!(review.rows[0].1, "100 QUS + 14 GARTH");
+        assert_eq!(review.rows[1].1, "100 QUS + 15 GARTH");
+
+        draft[128] = 98;
+        let changed = crate::transaction::decode(&draft, "changed".into()).unwrap();
+        let review = Review::from_summary(&changed, Some(&preview)).unwrap();
+        assert_eq!(
+            review.rows,
+            Review::from_summary(&changed, None).unwrap().rows
+        );
+        assert_eq!(review.rows[1].1, "98 QUS");
     }
 
     #[test]
@@ -573,7 +593,7 @@ mod tests {
                     .fields
                     .extend(crate::escrow::review_fixture(summary.procedure).fields());
             }
-            let review = Review::from_summary(&summary).unwrap();
+            let review = Review::from_summary(&summary, None).unwrap();
             assert_eq!(review.issuer.is_some(), review.side.is_some(), "{name}");
             if name.starts_with("Swap")
                 || name.ends_with("Liquidity")
@@ -611,6 +631,64 @@ mod tests {
             }
             assert_eq!(appkit_terms(name, review), terms, "{name}");
 
+            // Give the four swap fixtures a normal fee and a quote at 0.5% slippage.
+            let swap = match summary.kind {
+                Kind::SwapExactQuForAssets => {
+                    Some((110_000u64, "101", "10,000 QUS", "101 QMINE", "100 QMINE"))
+                }
+                Kind::SwapQuForExactAssets => {
+                    Some((101_007, "1001", "1,001 QUS", "123 QMINE", "1,007 QUS"))
+                }
+                Kind::SwapExactAssetsForQu => {
+                    Some((100_000, "1006", "123 QMINE", "1,006 QUS", "1,000 QUS"))
+                }
+                Kind::SwapAssetsForExactQu => {
+                    Some((100_000, "122", "122 QMINE", "1,000 QUS", "123 QMINE"))
+                }
+                _ => None,
+            };
+            if let Some((amount, quote, pay, receive, limit)) = swap {
+                let mut draft = bytes.clone();
+                draft[64..72].copy_from_slice(&amount.to_le_bytes());
+                let swap = crate::transaction::decode(&draft, name.into()).unwrap();
+                let market = swap.kind == Kind::SwapQuForExactAssets;
+                let preview = serde_json::from_value(json!({
+                    "quotedAmount": quote, "slippageBps": 50, "priceImpact": 0.34, "market": market
+                }))
+                .unwrap();
+                let card = Review::from_summary(&swap, Some(&preview)).unwrap();
+                assert_eq!(card.fee.as_deref(), Some("100,000 QUS execution"));
+                let (impact, color) = if market {
+                    ("0.3400%", 0x05df72)
+                } else {
+                    ("0.34%", 0x28a745)
+                };
+                assert_eq!(card.impact_color, Some(color));
+                assert_eq!(
+                    card.rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+                    [pay, receive, limit, impact]
+                );
+            }
+
+            if summary.kind == Kind::RemoveLiquidity {
+                let preview = serde_json::from_value(json!({
+                    "expectedQu": "1006", "expectedAsset": "31", "slippageBps": 50
+                }))
+                .unwrap();
+                let quoted = Review::from_summary(&summary, Some(&preview)).unwrap();
+                assert_eq!(
+                    json!(quoted.rows),
+                    json!([
+                        ["LP to burn", "100 LP"],
+                        ["Estimated QUS out", "1,006 QUS"],
+                        ["Estimated QMINE out", "31 QMINE"],
+                        ["Min QUS", "1,000 QUS"],
+                        ["Min QMINE", "30 QMINE"],
+                        ["Slippage used", "0.50%"],
+                    ])
+                );
+            }
+
             if summary.kind == Kind::AcceptEscrowOffer {
                 // Issuers belong to slots even when two assets have the same symbol.
                 let other = crate::keys::identity(&[8; 32]);
@@ -624,7 +702,7 @@ mod tests {
                         value: issuer,
                     });
                 }
-                let [_, received] = Review::from_summary(&summary).unwrap().offer.unwrap();
+                let [_, received] = Review::from_summary(&summary, None).unwrap().offer.unwrap();
                 assert_eq!(received.assets[1].issuer, crate::keys::identity(&[5; 32]));
                 assert_eq!(received.assets[2].issuer, other);
                 assert_eq!(received.assets[3].issuer, "Contract shares");
@@ -657,6 +735,7 @@ mod tests {
                     order[128..136].copy_from_slice(&shares.to_le_bytes());
                     let review = Review::from_summary(
                         &crate::transaction::decode(&order, name.into()).unwrap(),
+                        None,
                     )
                     .unwrap();
                     assert_eq!(review.fee.as_deref(), Some(fee));

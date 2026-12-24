@@ -8,9 +8,11 @@ use tauri::Window;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
+mod liquidity;
 mod offer;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod presentation;
+mod swap;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod transaction_cards;
 
@@ -470,6 +472,30 @@ pub async fn recovery_password(
     }
 }
 
+const EXECUTION_FEE: u128 = 100_000;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(crate) enum QswapPreview {
+    Swap {
+        quoted_amount: String,
+        slippage_bps: u16,
+        price_impact: Option<f64>,
+        market: bool,
+    },
+    Add {
+        used_qu: String,
+        used_asset: String,
+        estimated_lp: String,
+        slippage_bps: u16,
+    },
+    Remove {
+        expected_qu: String,
+        expected_asset: String,
+        slippage_bps: u16,
+    },
+}
+
 fn grouped(number: u128) -> String {
     let digits = number.to_string();
     let mut output = String::new();
@@ -489,6 +515,13 @@ fn review_field<'a>(summary: &'a transaction::Summary, label: &str) -> Result<&'
         .find(|field| field.label == label)
         .map(|field| field.value.as_str())
         .ok_or_else(|| format!("Missing transaction review term: {label}"))
+}
+
+fn review_number(summary: &transaction::Summary, label: &str) -> Result<u128, String> {
+    review_field(summary, label)?
+        .parse::<u64>()
+        .map(u128::from)
+        .map_err(|_| format!("Invalid transaction review amount: {label}"))
 }
 
 #[derive(serde::Serialize)]
@@ -537,6 +570,7 @@ fn order_issuer(summary: &transaction::Summary) -> Result<Option<OrderIssuer>, S
 pub async fn approve(
     window: &Window,
     summary: &transaction::Summary,
+    qswap_preview: Option<&QswapPreview>,
     authority: &watch::Receiver<()>,
     check: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<bool, String> {
@@ -582,6 +616,12 @@ pub async fn approve(
         let approved: Result<bool, String> = {
             #[cfg(target_os = "macos")]
             {
+                use transaction::Kind::*;
+                let swap = match summary.kind {
+                    SwapExactQuForAssets | SwapQuForExactAssets | SwapExactAssetsForQu
+                    | SwapAssetsForExactQu => Some(swap::review(summary, qswap_preview)?),
+                    _ => None,
+                };
                 match macos::dialog(
                     window,
                     serde_json::json!({
@@ -593,6 +633,10 @@ pub async fn approve(
                         "password": false,
                         "fields": summary.fields,
                         "offer": offer::review(summary)?,
+                        "swap": swap,
+                        "liquidity": if matches!(summary.kind, AddLiquidity | RemoveLiquidity) {
+                            Some(liquidity::review(summary, qswap_preview)?)
+                        } else { None },
                         "issuer": issuer,
                     }),
                     Some(prompt),
@@ -610,8 +654,10 @@ pub async fn approve(
             }
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
-                let card =
-                    transaction_cards::Card::Review(presentation::Review::from_summary(summary)?);
+                let card = transaction_cards::Card::Review(presentation::Review::from_summary(
+                    summary,
+                    qswap_preview,
+                )?);
                 match transaction_cards::show(window, prompt, card, check).await? {
                     transaction_cards::Answer::Approved => Ok(true),
                     transaction_cards::Answer::Cancelled => Ok(false),
