@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 
 const FOCUS_CARD: u32 = WM_APP + 1;
 const CLOSE_PICKER: u32 = WM_APP + 2;
+const ADDRESS_TIMER: usize = 1;
+const COPY_TIMER: usize = 2;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Dialog>>> = const { RefCell::new(None) };
@@ -41,6 +43,7 @@ struct Dialog {
     card: Card,
     choice: Cell<usize>,
     picker: Cell<bool>,
+    copied: Cell<bool>,
     scroll: Cell<i32>,
     dpi: Cell<i32>,
     geometry: RefCell<Option<Layout>>,
@@ -56,7 +59,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-unsafe fn copy_issuer(owner: HWND, address: &str) {
+unsafe fn copy_address(owner: HWND, address: &str) -> bool {
     use windows_sys::Win32::{
         Foundation::GlobalFree,
         System::{
@@ -68,7 +71,7 @@ unsafe fn copy_issuer(owner: HWND, address: &str) {
     let text = wide(address);
     let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()));
     if memory.is_null() {
-        return;
+        return false;
     }
     let ptr = GlobalLock(memory).cast::<u16>();
     if !ptr.is_null() {
@@ -80,11 +83,12 @@ unsafe fn copy_issuer(owner: HWND, address: &str) {
             CloseClipboard();
             if copied {
                 // Windows owns the allocation after SetClipboardData succeeds.
-                return;
+                return true;
             }
         }
     }
     GlobalFree(memory);
+    false
 }
 
 fn color(rgb: u32) -> u32 {
@@ -267,6 +271,7 @@ impl Dialog {
             card,
             choice: Cell::new(choice),
             picker: Cell::new(false),
+            copied: Cell::new(false),
             scroll: Cell::new(0),
             dpi: Cell::new(96),
             geometry: RefCell::new(None),
@@ -336,6 +341,7 @@ impl Dialog {
             self.logical(height),
             self.choice.get(),
             self.picker.get(),
+            self.copied.get(),
             |text, font, width| self.measure(dc, text, font, width),
         );
         RestoreDC(dc, saved);
@@ -348,6 +354,11 @@ impl Dialog {
             }
             if item.control == Some(Control::Confirm) {
                 EnableWindow(controls[index], self.card.ready().into());
+            } else if matches!(item.control, Some(Control::CopyAddress(_))) {
+                EnableWindow(
+                    controls[index],
+                    (self.card.copy_control() == item.control).into(),
+                );
             }
             let label = match item.control {
                 Some(Control::Password) => continue,
@@ -483,6 +494,11 @@ impl Dialog {
         for (index, &hwnd) in self.controls.borrow().iter().enumerate() {
             if let Some(item) = layout.items.get(index) {
                 let mut rect = item.rect;
+                rect.h = item.visible_height();
+                if rect.h == 0 {
+                    ShowWindow(hwnd, SW_HIDE);
+                    continue;
+                }
                 if item.control == Some(Control::Password) {
                     rect = Rect::new(rect.x + 12, rect.y + 15, rect.w - 24, rect.h - 23);
                 }
@@ -668,9 +684,9 @@ impl Dialog {
             }
             VK_RETURN => match focused {
                 Some(Password) => self.activate(Confirm),
-                Some(control @ (Issuer | ToggleIssuer(_) | CopyIssuer | Clock | Timeout(_))) => {
-                    self.activate(control)
-                }
+                Some(
+                    control @ (Issuer | ToggleAddress(_) | CopyAddress(_) | Clock | Timeout(_)),
+                ) => self.activate(control),
                 _ => {}
             },
             _ => return false,
@@ -678,26 +694,57 @@ impl Dialog {
         true
     }
 
-    unsafe fn activate(&self, control: Control) {
-        match control {
-            Control::Issuer => self.card.open_issuer(),
-            Control::ToggleIssuer(index) => {
-                self.card.toggle_issuer(index);
-                if let Err(error) = self.layout() {
-                    self.finish(Err(error));
-                } else if let Some(rect) = self.geometry.borrow().as_ref().and_then(|layout| {
+    unsafe fn layout_address(&self) {
+        if let Err(error) = self.layout() {
+            self.finish(Err(error));
+        } else if !self.card.animating_address() {
+            KillTimer(self.surface, ADDRESS_TIMER);
+            if let Some(control) = self.card.copy_control() {
+                let geometry = self.geometry.borrow();
+                if let Some(panel) = geometry.as_ref().and_then(|layout| {
                     layout
                         .items
                         .iter()
-                        .find(|item| item.control == Some(Control::CopyIssuer))
-                        .map(|item| item.rect)
+                        .find(|item| item.control == Some(control))
                 }) {
-                    self.scroll_to(rect);
+                    self.scroll_to(panel.rect);
                 }
             }
-            Control::CopyIssuer => {
-                if let Some(address) = self.card.expanded_issuer() {
-                    copy_issuer(self.surface, address);
+        }
+    }
+
+    unsafe fn activate(&self, control: Control) {
+        match control {
+            Control::Issuer => self.card.open_issuer(),
+            Control::ToggleAddress(index) => {
+                let Card::Review(review) = &self.card else {
+                    return;
+                };
+                let mut animate = 0i32;
+                SystemParametersInfoW(
+                    SPI_GETCLIENTAREAANIMATION,
+                    0,
+                    (&mut animate as *mut i32).cast(),
+                    0,
+                );
+                self.copied.set(false);
+                review.toggle_address(index, animate != 0);
+                if self.card.animating_address()
+                    && SetTimer(self.surface, ADDRESS_TIMER, 16, None) == 0
+                {
+                    review.address_motion.set(None);
+                }
+                self.layout_address();
+            }
+            Control::CopyAddress(_) => {
+                if let Some(address) = self.card.expanded_address(control) {
+                    self.copied.set(
+                        copy_address(self.surface, address)
+                            && SetTimer(self.surface, COPY_TIMER, COPY_FEEDBACK_MS, None) != 0,
+                    );
+                    if let Err(error) = self.layout() {
+                        self.finish(Err(error));
+                    }
                 }
             }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
@@ -927,19 +974,40 @@ impl Dialog {
             SetMapMode(buffer, MM_TEXT);
             let mode = SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, 0, 0, null_mut());
-            StretchBlt(
-                dc,
-                0,
-                0,
-                w,
-                h,
-                buffer,
-                0,
-                0,
-                w * RENDER_SCALE,
-                h * RENDER_SCALE,
-                SRCCOPY,
-            );
+            if let Some(opacity) = item.reveal.filter(|&p| p < 1.0) {
+                fill(dc, &area, panel);
+                let blend = BLENDFUNCTION {
+                    SourceConstantAlpha: (255.0 * opacity) as u8,
+                    ..Default::default()
+                };
+                GdiAlphaBlend(
+                    dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    buffer,
+                    0,
+                    0,
+                    w * RENDER_SCALE,
+                    h * RENDER_SCALE,
+                    blend,
+                );
+            } else {
+                StretchBlt(
+                    dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    buffer,
+                    0,
+                    0,
+                    w * RENDER_SCALE,
+                    h * RENDER_SCALE,
+                    SRCCOPY,
+                );
+            }
             SetStretchBltMode(dc, mode);
             SelectObject(buffer, previous);
         } else {
@@ -950,6 +1018,15 @@ impl Dialog {
     }
 
     unsafe fn paint_item(&self, dc: HDC, area: RECT, item: &Item, panel: u32, focused: bool) {
+        // The child window clips the panel while its contents stay full size.
+        let area = if item.reveal.is_some() {
+            RECT {
+                bottom: self.px(item.rect.h),
+                ..area
+            }
+        } else {
+            area
+        };
         fill(dc, &area, panel);
         if item.radius > 0 || focused {
             let rgb = item.fill.unwrap_or(panel);
@@ -980,11 +1057,11 @@ impl Dialog {
                     text_area.right = text_area.left + width;
                     x
                 }
-                Some(Control::ToggleIssuer(_)) => {
+                Some(Control::ToggleAddress(_)) => {
                     text_area.right -= icon_size + self.px(4);
                     area.right - icon_size
                 }
-                Some(Control::CopyIssuer) => {
+                Some(Control::CopyAddress(_)) => {
                     text_area.left += self.px(12);
                     text_area.right -= self.px(44);
                     area.right - self.px(12) - icon_size
@@ -1008,7 +1085,7 @@ impl Dialog {
             } else {
                 circle_y
             };
-            self.draw_icon(dc, icon, x, y, item.color);
+            self.draw_icon(dc, icon, x, y, item.icon_color());
         }
         if item.title.is_empty() {
             return;
@@ -1020,7 +1097,7 @@ impl Dialog {
             self.text_height(dc, text, caption_font, line_width)
         });
         text_area.top += ((area.bottom - text_area.top - title_h - caption_h) / 2).max(0);
-        if item.control == Some(Control::CopyIssuer) {
+        if matches!(item.control, Some(Control::CopyAddress(_))) && item.reveal.is_none() {
             self.with_font(dc, item.font, || {
                 SetBkMode(dc, TRANSPARENT as i32);
                 let h = text_size(dc, "Mg").cy;
@@ -1122,10 +1199,17 @@ impl Dialog {
                 line(&[(4, 11), (18, 11)]);
                 line(&[(12, 5), (18, 11), (12, 17)]);
             }
-            Icon::Chevron(expanded) => {
-                let (end, tip) = if expanded { (13, 8) } else { (9, 14) };
-                line(&[(6, end), (11, tip), (16, end)]);
+            Icon::Chevron(progress) => {
+                let (sin, cos) = (progress * std::f64::consts::PI).sin_cos();
+                let points = [(-5., -2.), (0., 3.), (5., -2.)].map(|(x, y)| {
+                    (
+                        11 + (x * cos - y * sin).round() as i32,
+                        11 + (x * sin + y * cos).round() as i32,
+                    )
+                });
+                line(&points);
             }
+            Icon::Copied => line(&[(4, 11), (9, 16), (18, 6)]),
             Icon::Copy => {
                 let (x1, y1, x2, y2) = shape(8, 8, 19, 19);
                 RoundRect(dc, x1, y1, x2, y2, self.px(3), self.px(3));
@@ -1378,6 +1462,19 @@ unsafe extern "system" fn surface_proc(
     {
         let scrim = window == dialog.scrim;
         match message {
+            WM_TIMER if !scrim && w == COPY_TIMER => {
+                KillTimer(window, COPY_TIMER);
+                if dialog.copied.replace(false) {
+                    if let Err(error) = dialog.layout() {
+                        dialog.finish(Err(error));
+                    }
+                }
+                return 0;
+            }
+            WM_TIMER if !scrim && w == ADDRESS_TIMER => {
+                dialog.layout_address();
+                return 0;
+            }
             WM_MOUSEACTIVATE if scrim => return MA_NOACTIVATE as LRESULT,
             WM_PAINT => {
                 dialog.paint(window);

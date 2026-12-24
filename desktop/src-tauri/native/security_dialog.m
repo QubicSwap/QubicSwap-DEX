@@ -987,20 +987,132 @@ static NSView *QSReviewDivider(NSView *parent) {
 
 static NSImage *QSCopyImage(BOOL copied, NSColor *stroke);
 
-static NSImage *QSIssuerChevron(BOOL expanded) {
+static NSImage *QSAddressChevron(CGFloat progress) {
     return [NSImage imageWithSize:NSMakeSize(17, 12) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         (void)rect;
         [QSColor(0x66f6ff) setStroke];
         NSBezierPath *path = [NSBezierPath bezierPath];
-        [path moveToPoint:NSMakePoint(5, expanded ? 8 : 4)];
-        [path lineToPoint:NSMakePoint(10, expanded ? 3 : 9)];
-        [path lineToPoint:NSMakePoint(15, expanded ? 8 : 4)];
+        [path moveToPoint:NSMakePoint(-5, -2)];
+        [path lineToPoint:NSMakePoint(0, 3)];
+        [path lineToPoint:NSMakePoint(5, -2)];
+        NSAffineTransform *rotation = [NSAffineTransform transform];
+        [rotation translateXBy:10 yBy:6];
+        [rotation rotateByDegrees:180 * progress];
+        [path transformUsingAffineTransform:rotation];
         path.lineWidth = 2;
         path.lineJoinStyle = NSLineJoinStyleRound;
         path.lineCapStyle = NSLineCapStyleRound;
         [path stroke];
         return YES;
     }];
+}
+
+// Each transfer row keeps its own box so one can close while the other opens.
+@interface QSAddressPanel : QSDialogView
+@property(nonatomic, strong) NSTextField *fullAddress;
+@property(nonatomic, strong) NSButton *addressCopy;
+@property(nonatomic, strong) NSTimer *feedbackTimer;
+@property(nonatomic) CGFloat progress;
+@property(nonatomic) CGFloat startProgress;
+@property(nonatomic) BOOL transfer;
+@end
+
+@implementation QSAddressPanel
+- (instancetype)initWithParent:(NSView *)parent owner:(id)owner transfer:(BOOL)transfer {
+    self = [super initWithFrame:NSZeroRect];
+    if (!self) return nil;
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = YES;
+    self.transfer = transfer;
+    self.hidden = YES;
+    [parent addSubview:self];
+    QSDialogView *panel = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+    panel.wantsLayer = YES;
+    panel.layer.backgroundColor = QSColor(0x101418).CGColor;
+    panel.layer.borderColor = QSColor(0x465058).CGColor;
+    panel.layer.borderWidth = 1;
+    panel.layer.cornerRadius = 6;
+    [self addSubview:panel];
+    self.fullAddress = QSText(@"", NSZeroRect, 13, QSColor(0xf8f9fa));
+    self.fullAddress.font = [NSFont fontWithName:transfer ? @"Menlo-Bold" : @"Menlo" size:13];
+    self.fullAddress.selectable = NO;
+    [panel addSubview:self.fullAddress];
+    self.addressCopy = QSTextButton(@"", owner, @selector(copyAddress:), 14);
+    self.addressCopy.imagePosition = NSImageOnly;
+    [self setCopied:NO];
+    self.addressCopy.enabled = NO;
+    [panel addSubview:self.addressCopy];
+    return self;
+}
+- (void)setCopied:(BOOL)copied {
+    [self.feedbackTimer invalidate];
+    self.addressCopy.image = QSCopyImage(copied, QSColor(copied ? 0x28a745 : 0x66f6ff));
+    self.addressCopy.toolTip = self.addressCopy.accessibilityLabel = copied ? @"Copied" : @"Copy address";
+    if (!copied) return;
+    __weak QSAddressPanel *panel = self;
+    self.feedbackTimer = [NSTimer timerWithTimeInterval:1.5 repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
+        [panel setCopied:NO];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.feedbackTimer forMode:NSRunLoopCommonModes];
+}
+- (void)layoutText:(NSString *)address width:(CGFloat)width {
+    NSView *panel = self.fullAddress.superview;
+    CGFloat textWidth = MAX(1, width - 56);
+    NSMutableDictionary *attributes = [@{NSFontAttributeName:self.fullAddress.font,
+        NSForegroundColorAttributeName:QSColor(0xf8f9fa)} mutableCopy];
+    if (self.transfer) {
+        NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+        paragraph.lineSpacing = 5;
+        attributes[NSParagraphStyleAttributeName] = paragraph;
+        attributes[NSKernAttributeName] = @0.65;
+    }
+    CGFloat groupWidth = [@"AAAAA " sizeWithAttributes:attributes].width;
+    NSUInteger columns = MIN(6, MAX(1, floor(textWidth / groupWidth)));
+    if (self.transfer && columns == 5) columns = 4;
+    NSMutableString *groups = [NSMutableString string];
+    for (NSUInteger i = 0; i < 12; i++) {
+        if (i) [groups appendString:i % columns ? @" " : @"\n"];
+        [groups appendString:[address substringWithRange:NSMakeRange(i * 5, 5)]];
+    }
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:groups attributes:attributes];
+    if (!self.transfer) {
+        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(0, 5)];
+        [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(text.length - 5, 5)];
+    }
+    self.fullAddress.attributedStringValue = text;
+    CGFloat h = ceil([self.fullAddress.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
+    panel.frame = NSMakeRect(0, 0, width, h + 18);
+    self.fullAddress.frame = NSMakeRect(12, 9, textWidth, h);
+    self.addressCopy.frame = NSMakeRect(width - 38, floor((h + 18 - 30) / 2), 30, 30);
+}
+- (CGFloat)placeAddress:(NSString *)address at:(CGFloat)y x:(CGFloat)x width:(CGFloat)width {
+    NSView *panel = self.fullAddress.superview;
+    if (!self.transfer || NSWidth(panel.frame) != width) [self layoutText:address width:width];
+    CGFloat gap = self.transfer ? 8 : 0;
+    CGFloat visible = round((NSHeight(panel.frame) + gap) * self.progress);
+    self.frame = NSMakeRect(x, y + gap, width, MAX(0, visible - gap));
+    self.alphaValue = self.progress;
+    self.hidden = visible <= gap;
+    return y + visible;
+}
+@end
+
+static NSAttributedString *QSTransferPreview(NSString *address, CGFloat width) {
+    NSDictionary *attributes = @{NSForegroundColorAttributeName:QSColor(0xf8f9fa),
+        NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold]};
+    NSString *preview = @"…";
+    NSUInteger low = 2, high = address.length;
+    while (low <= high) {
+        NSUInteger n = (low + high) / 2;
+        NSString *text = n == address.length ? address : [NSString stringWithFormat:@"%@…%@",
+            [address substringToIndex:(n + 1) / 2], [address substringFromIndex:address.length - n / 2]];
+        if (ceil([text sizeWithAttributes:attributes].width) <= width) {
+            preview = text;
+            low = n + 1;
+        } else high = n - 1;
+    }
+    return [[NSAttributedString alloc] initWithString:preview attributes:attributes];
 }
 
 @interface QSOfferRow : NSObject
@@ -1038,15 +1150,17 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 @property(nonatomic, strong) NSString *swapAddress;
 @property(nonatomic, strong) NSTextField *swapLabel;
 @property(nonatomic, strong) NSButton *swapIssuer;
-@property(nonatomic, strong) NSButton *expandedIssuer;
+@property(nonatomic, strong) NSMutableArray<NSButton *> *addressButtons;
+@property(nonatomic, strong) NSButton *expandedAddress;
 @property(nonatomic, strong) NSScrollView *offerScroll;
 @property(nonatomic, strong) NSArray<QSOfferSide *> *offerSides;
-@property(nonatomic, strong) NSTextField *fullIssuer;
-@property(nonatomic, strong) NSButton *issuerCopy;
+@property(nonatomic, strong) QSAddressPanel *issuerPanel;
+@property(nonatomic, strong) NSArray<QSAddressPanel *> *transferPanels;
+@property(nonatomic, strong) NSTimer *addressTimer;
 @property(nonatomic, strong) NSTextField *delisted;
 @property(nonatomic, strong) NSTextField *side;
 @property(nonatomic, strong) NSArray<NSTextField *> *summaryLabels;
-@property(nonatomic, strong) NSArray<NSTextField *> *summaryValues;
+@property(nonatomic, strong) NSArray<NSControl *> *summaryValues;
 @property(nonatomic, strong) NSButton *confirm;
 @property(nonatomic, strong) NSButton *cancel;
 @property(nonatomic, strong) NSButton *close;
@@ -1121,6 +1235,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
         };
         NSString *headline = kind;
         BOOL attachedAmountShown = NO;
+        BOOL transfer = [@[@"Send QUBIC", @"Transfer asset", @"Transfer NFT"] containsObject:kind];
         if (buy || sell) {
             NSDecimalNumber *price = [NSDecimalNumber decimalNumberWithString:terms[@"Price per share (QU)"]];
             NSDecimalNumber *shares = [NSDecimalNumber decimalNumberWithString:terms[@"Shares"]];
@@ -1137,7 +1252,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             if (sell && !cancellingOrder)
                 fee = [[format stringFromNumber:QSReviewSellFee(total)] stringByAppendingString:@" QU"];
             attachedAmountShown = YES;
-        } else if ([@[@"Send QUBIC", @"Transfer asset", @"Transfer NFT"] containsObject:kind]) {
+        } else if (transfer) {
             self.heading.stringValue = @"Transfer Confirmation";
             headline = @"";
             confirmTitle = @"Send";
@@ -1248,6 +1363,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             [rowValues insertObject:@"Contract shares" atIndex:0];
         }
         self.summary = [[QSDialogView alloc] initWithFrame:NSZeroRect];
+        self.addressButtons = [NSMutableArray array];
         [self.body addSubview:self.summary];
         self.summaryDividerIndex = [rowNames indexOfObject:buy && !cancellingOrder ? @"Total cost" : @"Total"];
         if (self.summaryDividerIndex == NSNotFound)
@@ -1270,7 +1386,10 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             [badge addSubview:self.ipoBadge];
             [self.summary addSubview:badge];
         }
-        if (self.swapAddress) [self addSwapIssuer:asset];
+        if (transfer) {
+            self.transferPanels = @[[[QSAddressPanel alloc] initWithParent:self.summary owner:self transfer:YES],
+                                    [[QSAddressPanel alloc] initWithParent:self.summary owner:self transfer:YES]];
+        } else if (self.swapAddress) [self addSwapIssuer:asset];
         if ([kind containsString:@"Escrow offer"]) [self addOffer:config[@"offer"]];
         if (buy || sell) {
             self.side = QSText(buy ? @"BUY" : @"SELL", NSZeroRect, 12, QSColor(buy ? 0x28a745 : 0xff6b6b));
@@ -1316,17 +1435,26 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
         }
         NSMutableArray *summaryLabels = [NSMutableArray array], *summaryValues = [NSMutableArray array];
         for (NSUInteger index = 0; index < rowNames.count; index++) {
+            NSString *name = rowNames[index];
             BOOL emphasized = index == self.summaryDividerIndex || [rowNames[index] isEqualToString:@"Transaction amount"];
             NSTextField *label = QSText(rowNames[index], NSZeroRect, 14, QSColor(emphasized ? 0xf8f9fa : 0xadb5bd));
             label.lineBreakMode = NSLineBreakByWordWrapping;
+            [self.summary addSubview:label];
+            [summaryLabels addObject:label];
+            if (transfer && ([name isEqualToString:@"From"] || [name isEqualToString:@"To"])) {
+                NSButton *button = [self addressButton:rowValues[index] label:name];
+                [self.summary addSubview:button];
+                [summaryValues addObject:button];
+                continue;
+            }
             NSTextField *value = QSText(rowValues[index], NSZeroRect, 14, QSColor(0xf8f9fa));
             if ([value.stringValue rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound)
                 value.lineBreakMode = NSLineBreakByWordWrapping;
             value.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
             if (emphasized) label.font = value.font;
             value.alignment = NSTextAlignmentRight;
-            [self.summary addSubview:label]; [self.summary addSubview:value];
-            [summaryLabels addObject:label]; [summaryValues addObject:value];
+            [self.summary addSubview:value];
+            [summaryValues addObject:value];
         }
         self.summaryLabels = summaryLabels; self.summaryValues = summaryValues;
     }
@@ -1412,95 +1540,119 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
     }
     return self;
 }
-- (NSButton *)issuerButton:(NSString *)address label:(NSString *)label {
-    NSString *shortID = [NSString stringWithFormat:@"%@…%@", [address substringToIndex:5], [address substringFromIndex:55]];
-    NSButton *button = QSTextButton(shortID, self, @selector(toggleIssuer:), 14);
+- (NSButton *)addressButton:(NSString *)address label:(NSString *)label {
+    NSButton *button = QSTextButton(@"", self, @selector(toggleAddress:), 14);
     button.identifier = address;
-    button.attributedTitle = [[NSAttributedString alloc] initWithString:shortID attributes:@{
-        NSForegroundColorAttributeName:QSColor(self.offerScroll ? 0x8ec7ce : 0x66f6ff),
-        NSFontAttributeName:[NSFont fontWithName:self.offerScroll ? @"Menlo" : @"Menlo-Bold" size:self.offerScroll ? 12.5 : 14]
-    }];
+    if (self.transferPanels) {
+        button.layer.cornerRadius = 0;
+        button.alignment = NSTextAlignmentRight;
+    } else {
+        NSString *shortID = [NSString stringWithFormat:@"%@…%@", [address substringToIndex:5], [address substringFromIndex:55]];
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:shortID attributes:@{
+            NSForegroundColorAttributeName:QSColor(self.offerScroll ? 0x8ec7ce : 0x66f6ff),
+            NSFontAttributeName:[NSFont fontWithName:self.offerScroll ? @"Menlo" : @"Menlo-Bold" size:self.offerScroll ? 12.5 : 14]
+        }];
+    }
     button.imagePosition = NSImageRight;
     button.imageHugsTitle = YES;
-    button.image = QSIssuerChevron(NO);
+    button.image = QSAddressChevron(NO);
     button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", label, address];
-    button.focusRingType = NSFocusRingTypeExterior;
+    button.tag = self.addressButtons.count;
+    [self.addressButtons addObject:button];
     return button;
 }
 - (void)addSwapIssuer:(NSString *)asset {
     self.swapLabel = QSText([asset stringByAppendingString:@" issuer"], NSZeroRect, 14, QSColor(0xadb5bd));
     [self.summary addSubview:self.swapLabel];
-    self.swapIssuer = [self issuerButton:self.swapAddress label:self.swapLabel.stringValue];
+    self.swapIssuer = [self addressButton:self.swapAddress label:self.swapLabel.stringValue];
     [self.summary addSubview:self.swapIssuer];
-    [self addIssuerPanel:self.summary];
+    self.issuerPanel = [[QSAddressPanel alloc] initWithParent:self.summary owner:self transfer:NO];
 }
-- (void)addIssuerPanel:(NSView *)parent {
-    QSDialogView *panel = [[QSDialogView alloc] initWithFrame:NSZeroRect];
-    panel.wantsLayer = YES;
-    panel.layer.backgroundColor = QSColor(0x101418).CGColor;
-    panel.layer.borderColor = QSColor(0x465058).CGColor;
-    panel.layer.borderWidth = 1;
-    panel.layer.cornerRadius = 6;
-    panel.hidden = YES;
-    [parent addSubview:panel];
-    self.fullIssuer = QSText(@"", NSZeroRect, 13, QSColor(0xf8f9fa));
-    self.fullIssuer.font = [NSFont fontWithName:@"Menlo" size:13];
-    self.fullIssuer.selectable = NO;
-    [panel addSubview:self.fullIssuer];
-    self.issuerCopy = QSTextButton(@"", self, @selector(copyIssuer:), 14);
-    self.issuerCopy.image = QSCopyImage(NO, QSColor(0x66f6ff));
-    self.issuerCopy.imagePosition = NSImageOnly;
-    self.issuerCopy.toolTip = self.issuerCopy.accessibilityLabel = @"Copy issuer address";
-    self.issuerCopy.enabled = NO;
-    [panel addSubview:self.issuerCopy];
+- (QSAddressPanel *)panelForAddress:(NSButton *)button {
+    return self.issuerPanel ?: self.transferPanels[button.tag];
 }
-- (void)toggleIssuer:(NSButton *)sender {
-    self.expandedIssuer.image = QSIssuerChevron(NO);
-    self.expandedIssuer = self.expandedIssuer == sender ? nil : sender;
-    self.expandedIssuer.image = QSIssuerChevron(YES);
-    NSView *panel = self.fullIssuer.superview;
-    panel.hidden = !self.expandedIssuer;
-    self.issuerCopy.enabled = !panel.hidden;
+- (void)toggleAddress:(NSButton *)sender {
+    NSButton *previous = self.expandedAddress;
+    if (previous) [[self panelForAddress:previous] setCopied:NO];
+    self.expandedAddress = previous == sender ? nil : sender;
+    if (self.issuerPanel) {
+        previous.image = QSAddressChevron(0);
+        self.expandedAddress.image = QSAddressChevron(1);
+        self.issuerPanel.hidden = !self.expandedAddress;
+        self.issuerPanel.progress = self.expandedAddress ? 1 : 0;
+        self.issuerPanel.addressCopy.enabled = !self.issuerPanel.hidden;
+        [self resizeSubviewsWithOldSize:self.bounds.size];
+        if (self.expandedAddress && self.offerScroll) [self.issuerPanel scrollRectToVisible:self.issuerPanel.bounds];
+        return;
+    }
+    [self.addressTimer invalidate];
+    for (NSButton *button in self.addressButtons) {
+        QSAddressPanel *panel = [self panelForAddress:button];
+        panel.addressCopy.enabled = button == self.expandedAddress;
+        panel.startProgress = panel.progress;
+    }
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self updateAddresses:1];
+        return;
+    }
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    __weak QSReviewOverlay *weakSelf = self;
+    self.addressTimer = [NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
+        CGFloat t = MIN(1, (NSProcessInfo.processInfo.systemUptime - start) / 0.2);
+        if (t == 1 || !weakSelf) [timer invalidate];
+        [weakSelf updateAddresses:t];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.addressTimer forMode:NSRunLoopCommonModes];
+}
+- (void)updateAddresses:(CGFloat)time {
+    // Match the web ease-in-out curve, cubic-bezier(.4, 0, .2, 1).
+    CGFloat lo = 0, hi = 1;
+    for (int i = 0; i < 12; i++) {
+        CGFloat t = (lo + hi) / 2;
+        if (t * (1.2 + t * (-1.8 + 1.6 * t)) < time) lo = t; else hi = t;
+    }
+    CGFloat t = time == 1 ? 1 : lo;
+    CGFloat eased = t * t * (3 - 2 * t);
+    for (NSButton *button in self.addressButtons) {
+        QSAddressPanel *panel = [self panelForAddress:button];
+        CGFloat target = button == self.expandedAddress ? 1 : 0;
+        panel.progress = panel.startProgress + (target - panel.startProgress) * eased;
+        button.image = QSAddressChevron(panel.progress);
+    }
     [self resizeSubviewsWithOldSize:self.bounds.size];
-    if (!panel.hidden && self.offerScroll) [panel scrollRectToVisible:panel.bounds];
 }
-- (void)copyIssuer:(id)sender {
+- (void)finish {
+    [self.addressTimer invalidate];
+    if (self.expandedAddress) [[self panelForAddress:self.expandedAddress].feedbackTimer invalidate];
+    [super finish];
+}
+- (void)copyAddress:(NSButton *)sender {
+    if (!self.expandedAddress) return;
+    QSAddressPanel *panel = [self panelForAddress:self.expandedAddress];
+    if (sender != panel.addressCopy) return;
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
-    [board setString:self.expandedIssuer.identifier forType:NSPasteboardTypeString];
+    [panel setCopied:[board setString:self.expandedAddress.identifier forType:NSPasteboardTypeString]];
 }
-- (CGFloat)layoutSwapIssuer:(CGFloat)y width:(CGFloat)width {
-    CGFloat buttonWidth = ceil(self.swapIssuer.attributedTitle.size.width) + 26;
-    CGFloat labelWidth = MAX(1, width - buttonWidth - 8);
-    CGFloat labelHeight = ceil([self.swapLabel.cell cellSizeForBounds:NSMakeRect(0, 0, labelWidth, CGFLOAT_MAX)].height);
-    CGFloat height = MAX(22, labelHeight);
-    self.swapLabel.frame = NSMakeRect(0, y + floor((height - labelHeight) / 2), labelWidth, labelHeight);
-    self.swapIssuer.frame = NSMakeRect(width - buttonWidth, y, buttonWidth, height);
-    y += height;
-    if (self.expandedIssuer) y = [self layoutIssuerPanelAt:y + 8 x:0 width:width];
-    return y + 16;
-}
-- (CGFloat)layoutIssuerPanelAt:(CGFloat)y x:(CGFloat)x width:(CGFloat)width {
-    NSView *panel = self.fullIssuer.superview;
-    CGFloat textWidth = MAX(1, width - 56);
-    CGFloat groupWidth = [@"AAAAA " sizeWithAttributes:@{NSFontAttributeName:self.fullIssuer.font}].width;
-    NSUInteger columns = MIN(6, MAX(1, floor(textWidth / groupWidth)));
-    NSMutableString *groups = [NSMutableString string];
-    for (NSUInteger i = 0; i < 12; i++) {
-        if (i) [groups appendString:i % columns ? @" " : @"\n"];
-        [groups appendString:[self.expandedIssuer.identifier substringWithRange:NSMakeRange(i * 5, 5)]];
+- (CGFloat)layoutAddress:(NSButton *)button label:(NSTextField *)label at:(CGFloat)y width:(CGFloat)width {
+    CGFloat buttonWidth;
+    if (self.transferPanels) {
+        buttonWidth = MAX(1, width - (NSWidth(self.bounds) < 640 ? 56 : 68));
+        if (NSWidth(button.frame) != buttonWidth)
+            button.attributedTitle = QSTransferPreview(button.identifier, buttonWidth - 26);
+    } else {
+        buttonWidth = ceil(button.attributedTitle.size.width) + 26;
     }
-    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:groups attributes:@{
-        NSFontAttributeName:self.fullIssuer.font, NSForegroundColorAttributeName:QSColor(0xf8f9fa)
-    }];
-    [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(0, 5)];
-    [text addAttribute:NSForegroundColorAttributeName value:QSColor(0x66f6ff) range:NSMakeRange(text.length - 5, 5)];
-    self.fullIssuer.attributedStringValue = text;
-    CGFloat h = ceil([self.fullIssuer.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
-    panel.frame = NSMakeRect(x, y, width, h + 18);
-    self.fullIssuer.frame = NSMakeRect(12, 9, textWidth, h);
-    self.issuerCopy.frame = NSMakeRect(width - 38, floor((h + 18 - 30) / 2), 30, 30);
-    return NSMaxY(panel.frame);
+    CGFloat labelWidth = MAX(1, width - buttonWidth - 8);
+    CGFloat labelHeight = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, labelWidth, CGFLOAT_MAX)].height);
+    CGFloat height = MAX(22, labelHeight);
+    label.frame = NSMakeRect(0, y + floor((height - labelHeight) / 2), labelWidth, labelHeight);
+    button.frame = NSMakeRect(width - buttonWidth, y, buttonWidth, height);
+    y += height;
+    QSAddressPanel *panel = [self panelForAddress:button];
+    if (panel.progress || !panel.hidden)
+        y = [panel placeAddress:button.identifier at:y x:0 width:width];
+    return y;
 }
 - (void)addOffer:(NSArray *)offer {
     self.offerScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
@@ -1546,7 +1698,7 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             NSString *issuer = asset[@"issuer"];
             if (issuer.length) {
                 row.issuer = issuer.length == 60 ?
-                    [self issuerButton:issuer label:[asset[@"symbol"] stringByAppendingString:@" issuer"]] :
+                    [self addressButton:issuer label:[asset[@"symbol"] stringByAppendingString:@" issuer"]] :
                     QSText(issuer, NSZeroRect, 12, QSColor(0xadb5bd));
                 [side addSubview:row.issuer];
             }
@@ -1555,17 +1707,14 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
         side.rows = rows;
     }
     self.offerSides = sides;
-    [self addIssuerPanel:list];
+    self.issuerPanel = [[QSAddressPanel alloc] initWithParent:list owner:self transfer:NO];
 }
 - (NSArray<NSView *> *)focusViews {
-    if (!self.offerScroll) return [super focusViews];
+    if (!self.addressButtons.count) return [super focusViews];
     NSMutableArray *views = [NSMutableArray arrayWithObject:self.close];
-    for (QSOfferSide *side in self.offerSides) {
-        for (QSOfferRow *row in side.rows) {
-            if (![row.issuer isKindOfClass:NSButton.class]) continue;
-            [views addObject:row.issuer];
-            if (row.issuer == self.expandedIssuer) [views addObject:self.issuerCopy];
-        }
+    for (NSButton *button in self.addressButtons) {
+        [views addObject:button];
+        if (button == self.expandedAddress) [views addObject:[self panelForAddress:button].addressCopy];
     }
     [views addObjectsFromArray:@[self.cancel, self.confirm]];
     return views;
@@ -1590,8 +1739,8 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
             CGFloat baseline = [row.issuer isKindOfClass:NSTextField.class] ? 4 : 0;
             row.issuer.frame = NSMakeRect(wrap ? 13 : issuerX, y + baseline, issuerWidth, 24 - baseline);
             y += 24;
-            if (row.issuer && row.issuer == self.expandedIssuer) {
-                y = [self layoutIssuerPanelAt:top + y + 2 x:7 width:width - 14] - top + 4;
+            if (row.issuer && row.issuer == self.expandedAddress) {
+                y = [self.issuerPanel placeAddress:self.expandedAddress.identifier at:top + y + 2 x:7 width:width - 14] - top + 4;
             }
         }
         side.frame = NSMakeRect(0, top, width, y + 6);
@@ -1613,7 +1762,10 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 - (void)begin {
     [super begin];
     self.issuer.focusRingType = NSFocusRingTypeExterior;
-    self.swapIssuer.focusRingType = self.issuerCopy.focusRingType = NSFocusRingTypeExterior;
+    for (NSButton *button in self.addressButtons) {
+        button.focusRingType = NSFocusRingTypeExterior;
+        [self panelForAddress:button].addressCopy.focusRingType = NSFocusRingTypeExterior;
+    }
 }
 - (void)openIssuer:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:self.issuerURL];
@@ -1647,8 +1799,8 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
 - (BOOL)handleDialogEvent:(NSEvent *)event {
     if (event.type == NSEventTypeKeyDown && (event.keyCode == 36 || event.keyCode == 76)) {
         NSView *focused = [self focusedView];
-        if ([focused isKindOfClass:NSButton.class] && (focused == self.issuer || focused == self.issuerCopy ||
-            [(NSButton *)focused action] == @selector(toggleIssuer:))) {
+        if ([focused isKindOfClass:NSButton.class] && (focused == self.issuer || [(NSButton *)focused action] == @selector(copyAddress:) ||
+            [(NSButton *)focused action] == @selector(toggleAddress:))) {
             [(NSButton *)focused performClick:nil];
             return YES;
         }
@@ -1745,12 +1897,19 @@ static NSImage *QSIssuerChevron(BOOL expanded) {
         NSUInteger issuerRow = [self.summaryLabels.firstObject.stringValue isEqualToString:@"Token"] ? 1 : 0;
         for (NSUInteger index = 0; index < self.summaryLabels.count; index++) {
             if (index > 0) rowY += 16;
-            if (self.swapIssuer && index == issuerRow) rowY = [self layoutSwapIssuer:rowY width:width];
+            if (self.swapIssuer && index == issuerRow)
+                rowY = [self layoutAddress:self.swapIssuer label:self.swapLabel at:rowY width:width] + 16;
             if (index == self.summaryDividerIndex) {
                 self.summaryDivider.frame = NSMakeRect(0, rowY, width, 1);
                 rowY += 17;
             }
-            NSTextField *label = self.summaryLabels[index], *value = self.summaryValues[index];
+            NSTextField *label = self.summaryLabels[index];
+            NSControl *control = self.summaryValues[index];
+            if ([control isKindOfClass:NSButton.class]) {
+                rowY = [self layoutAddress:(NSButton *)control label:label at:rowY width:width];
+                continue;
+            }
+            NSTextField *value = (NSTextField *)control;
             CGFloat labelWidth = MIN(MAX(52, ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].width)), width * 0.5);
             NSString *text = value.stringValue;
             BOOL address = text.length == 60 && value.lineBreakMode == NSLineBreakByCharWrapping;
@@ -1881,7 +2040,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             NSButton *cancel, *confirm;
             NSButton *close = nil;
             NSButton *locateFile = nil;
-            NSButton *issuer = nil, *issuerCopy = nil;
+            NSButton *issuer = nil;
             if (password && [config[@"recovery"] boolValue]) {
                 QSRecoveryPasswordOverlay *recovery = [[QSRecoveryPasswordOverlay alloc] initWithParent:parent owner:dialog config:config];
                 overlay = recovery;
@@ -1899,8 +2058,7 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
                 confirm = review.confirm;
                 close = review.close;
                 locateFile = review.locateFile;
-                issuer = review.issuer ?: review.swapIssuer;
-                issuerCopy = review.issuerCopy;
+                issuer = review.issuer;
             }
             if (!overlay) return -1;
             overlay.backgroundView = transaction ? background : nil;
@@ -1910,7 +2068,6 @@ int qs_security_dialog(void *parentPointer, void *backgroundPointer, const char 
             if (close) [focus addObject:close];
             if (locateFile) [focus addObject:locateFile];
             if (issuer) [focus addObject:issuer];
-            if (issuerCopy) [focus addObject:issuerCopy];
             [focus addObjectsFromArray:@[cancel, confirm]];
             overlay.focusViews = focus;
             overlay.initialFocus = dialog.password ?: cancel;

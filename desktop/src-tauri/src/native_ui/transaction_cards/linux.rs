@@ -14,6 +14,7 @@ thread_local! {
 
 struct ControlWidget {
     widget: gtk::Widget,
+    clip: Option<gtk::Layout>,
     label: Option<gtk::Label>,
     caption: Option<gtk::Label>,
     icon: Option<Rc<Cell<(Icon, u32)>>>,
@@ -48,6 +49,7 @@ struct Dialog {
     controls: RefCell<Vec<ControlWidget>>,
     choice: Cell<usize>,
     picker: Cell<bool>,
+    feedback_timer: RefCell<Option<glib::SourceId>>,
     previous_focus: Option<gtk::Widget>,
     previous_sensitivity: bool,
     previous_visibility: Vec<(gtk::Widget, bool)>,
@@ -262,6 +264,7 @@ impl Dialog {
             controls: RefCell::new(Vec::new()),
             choice: Cell::new(choice),
             picker: Cell::new(false),
+            feedback_timer: RefCell::new(None),
             previous_focus,
             previous_sensitivity,
             previous_visibility,
@@ -395,6 +398,7 @@ impl Dialog {
             height,
             self.choice.get(),
             self.picker.get(),
+            self.feedback_timer.borrow().is_some(),
             |text, font, width| {
                 let layout = self.stage.create_pango_layout(Some(text));
                 let mut desc = pango::FontDescription::new();
@@ -472,19 +476,38 @@ impl Dialog {
             }
             if controls.len() == index {
                 let slot = self.create_control(item);
-                canvas.put(&slot.widget, 0, 0);
+                if let Some(clip) = &slot.clip {
+                    canvas.put(clip, 0, 0);
+                } else {
+                    canvas.put(&slot.widget, 0, 0);
+                }
                 controls.push(slot);
             }
             let slot = &controls[index];
             if item.control == Some(Control::Confirm) {
                 slot.widget.set_sensitive(self.card.ready());
+            } else if matches!(item.control, Some(Control::CopyAddress(_))) {
+                if let (Some(accessible), Some(hint)) = (slot.widget.accessible(), &item.hint) {
+                    use gtk::atk::prelude::*;
+                    accessible.set_name(hint);
+                }
             }
             slot.bounds.set(rect);
-            canvas.move_(&slot.widget, rect.x, rect.y);
+            if let (Some(clip), Some(opacity)) = (&slot.clip, item.reveal) {
+                let visible = item.visible_height();
+                canvas.move_(clip, rect.x, rect.y);
+                clip.set_size_request(rect.w, visible);
+                clip.set_visible(visible > 0);
+                clip.set_opacity(opacity);
+                slot.widget
+                    .set_sensitive(self.card.copy_control() == item.control);
+            } else {
+                canvas.move_(&slot.widget, rect.x, rect.y);
+            }
             slot.widget.set_size_request(item.rect.w, item.rect.h);
             if let Some(label) = &slot.label {
                 label.set_text(&item.title);
-                if item.control == Some(Control::CopyIssuer) {
+                if matches!(item.control, Some(Control::CopyAddress(_))) && item.reveal.is_none() {
                     // Keep the first and last five letters the same cyan as the short address.
                     let attrs = literal_wrap();
                     let mut middle = pango::AttrColor::new_foreground(0xf8f8, 0xf9f9, 0xfafa);
@@ -499,7 +522,7 @@ impl Dialog {
             }
             let color = item.color;
             if let (Some(paint), Some(icon)) = (&slot.icon, item.icon) {
-                paint.set((icon, color));
+                paint.set((icon, item.icon_color()));
                 slot.widget.queue_draw();
             }
             let size = item.font.size;
@@ -520,7 +543,7 @@ impl Dialog {
                 "0 14px"
             } else if matches!(item.icon, Some(Icon::Arrow)) {
                 "0 18px"
-            } else if item.control == Some(Control::CopyIssuer) {
+            } else if matches!(item.control, Some(Control::CopyAddress(_))) {
                 "0 12px"
             } else if item.control == Some(Control::Issuer) {
                 "0 6px"
@@ -564,10 +587,11 @@ impl Dialog {
             Some(control) => {
                 let button = gtk::Button::new();
                 let text = make_label(item.align);
-                let trailing_icon = matches!(
-                    item.icon,
-                    Some(Icon::Arrow | Icon::ExternalLink | Icon::Chevron(_) | Icon::Copy)
-                );
+                let trailing_icon = matches!(control, Control::CopyAddress(_))
+                    || matches!(
+                        item.icon,
+                        Some(Icon::Arrow | Icon::ExternalLink | Icon::Chevron(_))
+                    );
                 let horizontal = control == Control::Clock || trailing_icon;
                 let orientation = if horizontal {
                     gtk::Orientation::Horizontal
@@ -666,8 +690,18 @@ impl Dialog {
                 .style_context()
                 .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
+        // Clip the box without rewrapping its contents as the row opens.
+        let clip = if item.reveal.is_some() {
+            let clip = gtk::Layout::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+            clip.set_no_show_all(true);
+            clip.put(&widget, 0, 0);
+            Some(clip)
+        } else {
+            None
+        };
         ControlWidget {
             widget,
+            clip,
             label,
             caption,
             icon: paint,
@@ -704,7 +738,7 @@ impl Dialog {
         if let Some((widget, rect)) = target {
             widget.grab_focus();
             if let Some(view) = &self.offer {
-                if matches!(control, Control::ToggleIssuer(_) | Control::CopyIssuer) {
+                if matches!(control, Control::ToggleAddress(_) | Control::CopyAddress(_)) {
                     view.scroll
                         .vadjustment()
                         .clamp_page(f64::from(rect.y), f64::from(rect.bottom()));
@@ -776,8 +810,8 @@ impl Dialog {
                 Some(Control::Password) => self.activate(Control::Confirm),
                 Some(
                     control @ (Control::Issuer
-                    | Control::ToggleIssuer(_)
-                    | Control::CopyIssuer
+                    | Control::ToggleAddress(_)
+                    | Control::CopyAddress(_)
                     | Control::Clock
                     | Control::Timeout(_)),
                 ) => self.activate(control),
@@ -791,15 +825,65 @@ impl Dialog {
         glib::Propagation::Stop
     }
 
+    fn stop_copy_feedback(&self) {
+        if let Some(timer) = self.feedback_timer.take() {
+            timer.remove();
+        }
+    }
+
+    fn show_copy_feedback(self: &Rc<Self>) {
+        self.stop_copy_feedback();
+        let weak = Rc::downgrade(self);
+        let delay = std::time::Duration::from_millis(COPY_FEEDBACK_MS.into());
+        let timer = glib::timeout_add_local_once(delay, move || {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.feedback_timer.take();
+                if let Err(error) = dialog.layout() {
+                    dialog.finish(Err(error));
+                }
+            }
+        });
+        self.feedback_timer.replace(Some(timer));
+        if let Err(error) = self.layout() {
+            self.finish(Err(error));
+        }
+    }
+
     fn activate(self: &Rc<Self>, control: Control) {
         match control {
             Control::Issuer => self.card.open_issuer(),
-            Control::ToggleIssuer(index) => {
-                self.card.toggle_issuer(index);
+            Control::ToggleAddress(index) => {
+                let Card::Review(review) = &self.card else {
+                    return;
+                };
+                let running = self.card.animating_address();
+                let animate = self
+                    .stage
+                    .settings()
+                    .is_some_and(|settings| settings.is_gtk_enable_animations());
+                self.stop_copy_feedback();
+                review.toggle_address(index, animate);
+                if !running && self.card.animating_address() {
+                    let weak = Rc::downgrade(self);
+                    self.stage.add_tick_callback(move |_, _| {
+                        let Some(dialog) = weak.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        if let Err(error) = dialog.layout() {
+                            dialog.finish(Err(error));
+                            return glib::ControlFlow::Break;
+                        }
+                        if dialog.card.animating_address() {
+                            glib::ControlFlow::Continue
+                        } else {
+                            glib::ControlFlow::Break
+                        }
+                    });
+                }
                 if let Err(error) = self.layout() {
                     self.finish(Err(error));
                 } else if let Some(view) = &self.offer {
-                    if self.card.expanded_issuer().is_some() {
+                    if self.card.copy_control().is_some() {
                         let adj = view.scroll.vadjustment();
                         let rect = self.controls.borrow().last().unwrap().bounds.get();
                         glib::idle_add_local_once(move || {
@@ -808,9 +892,10 @@ impl Dialog {
                     }
                 }
             }
-            Control::CopyIssuer => {
-                if let Some(address) = self.card.expanded_issuer() {
+            Control::CopyAddress(_) => {
+                if let Some(address) = self.card.expanded_address(control) {
                     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(address);
+                    self.show_copy_feedback();
                 }
             }
             Control::Cancel | Control::Close => self.finish(Ok(Answer::Cancelled)),
@@ -846,6 +931,7 @@ impl Dialog {
             return;
         };
         ACTIVE.with(|active| active.borrow_mut().take());
+        self.stop_copy_feedback();
         for handler in self.handlers.borrow_mut().drain(..) {
             self.window.disconnect(handler);
         }
@@ -922,11 +1008,18 @@ fn icon_widget(icon: Icon, rgb: u32) -> (gtk::DrawingArea, Rc<Cell<(Icon, u32)>>
                 cr.line_to(18.0, 11.0);
                 cr.line_to(12.0, 17.0);
             }
-            Icon::Chevron(expanded) => {
-                let (end, tip) = if expanded { (13., 8.) } else { (9., 14.) };
-                cr.move_to(6., end);
-                cr.line_to(11., tip);
-                cr.line_to(16., end);
+            Icon::Chevron(progress) => {
+                cr.translate(11., 11.);
+                cr.rotate(progress * std::f64::consts::PI);
+                cr.move_to(-5., -2.);
+                cr.line_to(0., 3.);
+                cr.line_to(5., -2.);
+            }
+            Icon::Copied => {
+                cr.set_line_join(gtk::cairo::LineJoin::Round);
+                cr.move_to(4., 11.);
+                cr.line_to(9., 16.);
+                cr.line_to(18., 6.);
             }
             Icon::Copy => {
                 cr.set_line_join(gtk::cairo::LineJoin::Round);

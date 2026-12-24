@@ -20,22 +20,6 @@ pub(super) enum Card {
     Review(Review),
 }
 
-impl Review {
-    fn issuers(&self) -> impl Iterator<Item = &str> {
-        self.swap_issuer
-            .iter()
-            .map(|issuer| issuer.address.as_str())
-            .chain(
-                self.offer
-                    .iter()
-                    .flatten()
-                    .flat_map(|side| &side.assets)
-                    .map(|asset| asset.issuer.as_str())
-                    .filter(|id| id.len() == 60),
-            )
-    }
-}
-
 impl Card {
     /// QX order approval waits for the indexer to confirm the asset's status.
     fn ready(&self) -> bool {
@@ -54,19 +38,28 @@ impl Card {
         }
     }
 
-    fn toggle_issuer(&self, index: usize) {
-        if let Card::Review(review) = self {
-            review
-                .expanded
-                .set((review.expanded.get() != Some(index)).then_some(index));
-        }
+    fn animating_address(&self) -> bool {
+        matches!(self, Card::Review(review) if review.address_motion.get().is_some())
     }
 
-    fn expanded_issuer(&self) -> Option<&str> {
+    fn copy_control(&self) -> Option<layout::Control> {
         let Card::Review(review) = self else {
             return None;
         };
-        review.issuers().nth(review.expanded.get()?)
+        review
+            .expanded
+            .get()
+            .map(|index| review.copy_control(index))
+    }
+
+    fn expanded_address(&self, control: layout::Control) -> Option<&str> {
+        if self.copy_control() != Some(control) {
+            return None;
+        }
+        let Card::Review(review) = self else {
+            return None;
+        };
+        review.addresses().nth(review.expanded.get()?)
     }
 
     fn open_issuer(&self) {

@@ -2,6 +2,7 @@
 
 use super::{grouped, offer::Offer};
 use crate::transaction::{Kind, Summary};
+use std::{cell::Cell, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
@@ -30,7 +31,8 @@ pub(super) struct Review {
     pub ipo_badge: Option<String>,
     pub swap_issuer: Option<SwapIssuer>,
     pub offer: Option<Offer>,
-    pub expanded: std::cell::Cell<Option<usize>>,
+    pub expanded: Cell<Option<usize>>,
+    pub address_motion: Cell<Option<(Instant, [f64; 2])>>,
     pub issuer: Option<super::OrderIssuer>,
     /// `None` until Rust has the indexer answer for a QX order.
     pub listing: std::cell::Cell<Option<super::Listing>>,
@@ -71,6 +73,73 @@ fn contract_name(index: u32) -> Option<&'static str> {
 }
 
 impl Review {
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        self.swap_issuer
+            .iter()
+            .map(|issuer| issuer.address.as_str())
+            .chain(
+                self.rows
+                    .iter()
+                    .filter(|(label, value)| Self::is_transfer_address(label, value))
+                    .map(|(_, value)| value.as_str()),
+            )
+            .chain(
+                self.offer
+                    .iter()
+                    .flatten()
+                    .flat_map(|side| &side.assets)
+                    .map(|asset| asset.issuer.as_str())
+                    .filter(|id| id.len() == 60),
+            )
+    }
+
+    pub fn is_transfer_address(label: &str, value: &str) -> bool {
+        // Contract switches use the same labels with contract names.
+        matches!(label, "From" | "To") && value.len() == 60
+    }
+
+    pub fn toggle_address(&self, index: usize, animate: bool) {
+        let transfer = self
+            .rows
+            .iter()
+            .any(|(label, value)| Self::is_transfer_address(label, value));
+        let motion = (transfer && animate).then(|| (Instant::now(), self.address_progress()));
+        self.expanded
+            .set((self.expanded.get() != Some(index)).then_some(index));
+        self.address_motion.set(motion);
+    }
+
+    // Both rows use one clock so switching between them keeps the card height steady.
+    pub fn address_progress(&self) -> [f64; 2] {
+        let target = [0, 1].map(|index| {
+            if self.expanded.get() == Some(index) {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let Some((start, from)) = self.address_motion.get() else {
+            return target;
+        };
+        let time = start.elapsed().as_secs_f64() / 0.2;
+        if time >= 1.0 {
+            self.address_motion.set(None);
+            return target;
+        }
+        // The web transition uses cubic-bezier(.4, 0, .2, 1).
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..12 {
+            let t = (lo + hi) / 2.0;
+            if t * (1.2 + t * (-1.8 + 1.6 * t)) < time {
+                lo = t
+            } else {
+                hi = t
+            }
+        }
+        let eased = lo * lo * (3.0 - 2.0 * lo);
+        [0, 1].map(|i| from[i] + (target[i] - from[i]) * eased)
+    }
+
     pub fn from_summary(summary: &Summary) -> Result<Self, String> {
         use Kind::*;
 
@@ -359,7 +428,7 @@ impl Review {
             ) && address == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB"
             {
                 rows.insert(0, ("Asset type".into(), "Contract shares".into()));
-            } else {
+            } else if kind != TransferAsset {
                 swap_issuer = Some(SwapIssuer {
                     label: format!("{asset} issuer"),
                     address: address.into(),
@@ -381,6 +450,7 @@ impl Review {
             swap_issuer,
             offer,
             expanded: Default::default(),
+            address_motion: Default::default(),
             issuer: super::order_issuer(summary)?,
             listing: Default::default(),
             rows,
@@ -506,7 +576,6 @@ mod tests {
             let review = Review::from_summary(&summary).unwrap();
             assert_eq!(review.issuer.is_some(), review.side.is_some(), "{name}");
             if name.starts_with("Swap")
-                || name == "QX asset transfer"
                 || name.ends_with("Liquidity")
                 || name.starts_with("Management ")
             {
@@ -519,6 +588,26 @@ mod tests {
                 assert_eq!(review.expanded.get(), None);
             } else {
                 assert!(review.swap_issuer.is_none(), "{name}");
+            }
+            let recipient = match summary.kind {
+                Kind::SendQubic => Some(summary.destination.as_str()),
+                Kind::TransferAsset => {
+                    Some(super::super::review_field(&summary, "Recipient").unwrap())
+                }
+                Kind::TransferNft => {
+                    Some(super::super::review_field(&summary, "NFT recipient").unwrap())
+                }
+                _ => None,
+            };
+            if let Some(recipient) = recipient {
+                assert!(review.addresses().eq([summary.source.as_str(), recipient]));
+                review.toggle_address(0, false);
+                assert_eq!(review.address_progress(), [1.0, 0.0]);
+                review.toggle_address(1, true);
+                assert_eq!(review.expanded.get(), Some(1));
+                assert_eq!(review.address_motion.get().unwrap().1, [1.0, 0.0]);
+                review.toggle_address(1, false);
+                assert_eq!(review.address_progress(), [0.0, 0.0]);
             }
             assert_eq!(appkit_terms(name, review), terms, "{name}");
 
