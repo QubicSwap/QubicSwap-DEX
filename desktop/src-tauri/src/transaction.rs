@@ -140,7 +140,7 @@ fn management_procedure(index: u32) -> Option<u16> {
         10 => Some(13),
         12 => Some(16),
         13 => Some(11),
-        14 => Some(9),
+        14 => Some(4),
         18 => Some(3),
         19 => Some(8),
         26 | 27 => Some(5),
@@ -434,7 +434,7 @@ mod tests {
         let mut input = vec![0; 32];
         input.extend(b"BITE\0\0\0\0");
         input.extend(7i64.to_le_bytes());
-        for (index, procedure) in [(1, 9), (13, 11)] {
+        for (index, procedure) in [(1, 9), (13, 11), (14, 4)] {
             let mut grant = input.clone();
             grant.extend(11u32.to_le_bytes());
             let summary = decode(&transaction(index, procedure, &grant), "grant".into()).unwrap();
