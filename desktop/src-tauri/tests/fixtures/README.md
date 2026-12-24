@@ -26,4 +26,4 @@ exported by a running Qubic.NET application.
 authorization and a rotated key's signature over `Example release` with a
 trailing newline exercise the native verifier without any private keys.
 
-`appkit-review-terms.json` records the title, headline, badge, rows, divider, footer divider and action text rendered by AppKit for each synthetic frontend transaction. The Rust presentation test decodes the same bytes and builds indexed Escrow rows from a synthetic canonical snapshot. For Escrow, the rows contain the two asset lists followed by the fee and total rows.
+`appkit-review-terms.json` records the title, headline, badge, rows, divider, footer divider and action text rendered by AppKit for each synthetic frontend transaction. The Rust presentation test decodes the same bytes and builds indexed Escrow rows from a synthetic canonical snapshot. Escrow includes the recipient for private offer creation, the two asset lists, and the fee and total rows.

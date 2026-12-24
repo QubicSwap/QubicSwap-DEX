@@ -131,13 +131,14 @@ pub struct Item {
 // The header, fees and actions stay outside the scrollable offer list.
 #[derive(Clone, Copy, Default)]
 pub struct OfferList {
+    top: i32,
     pub sides: [Rect; 2],
     pub visible: i32,
 }
 
 impl OfferList {
     pub fn top(self) -> i32 {
-        self.sides[0].y
+        self.top
     }
 
     pub fn height(self) -> i32 {
@@ -248,6 +249,7 @@ impl Card {
 struct Items<'a> {
     items: Vec<Item>,
     copied: Option<Control>,
+    expanded_panel: Option<(String, Font, Rect)>,
     measure: &'a dyn Fn(&str, Font, i32) -> (i32, i32),
 }
 
@@ -338,17 +340,20 @@ impl Items<'_> {
 
     fn offer_list(
         &mut self,
-        sides: &Offer,
+        offer: &Offer,
         expanded: Option<usize>,
         inset: i32,
+        top: i32,
         mut y: i32,
         inner: i32,
-        address_panel: &mut Option<(String, Font, Rect)>,
     ) -> OfferList {
         let measure = self.measure;
-        let mut list = OfferList::default();
-        let mut index = 0;
-        for (i, side) in sides.iter().enumerate() {
+        let mut list = OfferList {
+            top,
+            ..Default::default()
+        };
+        let mut index = usize::from(offer.recipient.is_some());
+        for (i, side) in offer.sides.iter().enumerate() {
             let top = y;
             let left = inset + 13;
             let right = inset + inner - 13;
@@ -433,15 +438,15 @@ impl Items<'_> {
                         let open = expanded == Some(index);
                         let short = format!("{}…{}", &address[..5], &address[55..]);
                         let button = self.button(Control::ToggleAddress(index), &short, rect);
-                        button.color = if open { ISSUER_CYAN } else { 0x8ec7ce };
+                        button.color = 0x8ec7ce;
                         button.font = font;
                         button.icon = Some(Icon::Chevron(if open { 1.0 } else { 0.0 }));
                         button.hint = Some(format!("{} issuer, {address}", asset.symbol));
                         if open {
                             let panel =
-                                self.address_panel(address, inset + 7, y + 2, inner - 14, false);
+                                self.address_panel(address, inset + 7, y + 8, inner - 14, true);
                             y = panel.2.bottom() + 4;
-                            *address_panel = Some(panel);
+                            self.expanded_panel = Some(panel);
                         }
                         index += 1;
                     } else {
@@ -497,6 +502,7 @@ pub fn arrange(
     use Control::*;
     let mut out = Items {
         items: Vec::new(),
+        expanded_panel: None,
         copied: if copied { card.copy_control() } else { None },
         measure: &measure,
     };
@@ -504,7 +510,6 @@ pub fn arrange(
     let mut picker_anchor = 0;
     // Append optional details last so other controls keep their native slots.
     let mut listing_pill = None;
-    let mut address_panel = None;
     let mut offer_list = None;
     let compact = width < 640;
     let (card_width, card_height) = match card {
@@ -791,21 +796,6 @@ pub fn arrange(
                 }
                 y += 20;
             }
-            if let Some(sides) = &review.offer {
-                let list = out.offer_list(
-                    sides,
-                    review.expanded.get(),
-                    inset,
-                    y,
-                    inner,
-                    &mut address_panel,
-                );
-                y = list.sides[1].bottom();
-                if !review.rows.is_empty() {
-                    y += 14;
-                }
-                offer_list = Some(list);
-            }
             let progress = review.address_progress();
             let mut address_index = 0;
             let mut layout_address =
@@ -814,13 +804,20 @@ pub fn arrange(
                     address_index += 1;
                     let expanded = review.expanded.get() == Some(index);
                     let transfer = Review::is_transfer_address(label, address);
+                    let full_width = transfer || review.offer.is_some();
                     let font = Font {
                         size: 14,
                         bold: true,
-                        mono: !transfer,
+                        mono: !full_width,
                     };
-                    let short = if transfer {
-                        let label_column = if compact { 56 } else { 68 };
+                    let short = if full_width {
+                        let label_column = if review.offer.is_some() {
+                            measure(label, Font::new(14, false), 0).0 + 12
+                        } else if compact {
+                            56
+                        } else {
+                            68
+                        };
                         let available = inner - label_column - 30;
                         transfer_preview(address, |s| measure(s, font, 0).0 <= available)
                     } else {
@@ -843,7 +840,7 @@ pub fn arrange(
                         &short,
                         Rect::new(w - inset - width, y, width, height),
                     );
-                    button.color = if transfer { WHITE } else { ISSUER_CYAN };
+                    button.color = if full_width { WHITE } else { ISSUER_CYAN };
                     button.font = font;
                     button.icon = Some(Icon::Chevron(progress[index]));
                     button.hint = Some(format!("{label}, {address}"));
@@ -853,12 +850,24 @@ pub fn arrange(
                         y += (f64::from(panel.2.h + 8) * progress[index]).round() as i32;
                         out.copy_panel(panel, CopyAddress(index), Some(progress[index]));
                     } else if expanded {
-                        let panel = out.address_panel(address, inset, y + 8, inner, false);
+                        let panel = out.address_panel(address, inset, y + 8, inner, full_width);
                         y = panel.2.bottom();
-                        address_panel = Some(panel);
+                        out.expanded_panel = Some(panel);
                     }
                     y
                 };
+            if let Some(offer) = &review.offer {
+                let top = y;
+                if let Some(recipient) = &offer.recipient {
+                    y = layout_address(&mut out, y, "Private to", recipient) + 16;
+                }
+                let list = out.offer_list(offer, review.expanded.get(), inset, top, y, inner);
+                y = list.sides[1].bottom();
+                if !review.rows.is_empty() {
+                    y += 14;
+                }
+                offer_list = Some(list);
+            }
             let token_first = review.rows.first().is_some_and(|row| row.0 == "Token");
             for (index, (label, value)) in review.rows.iter().enumerate() {
                 if index != 0 {
@@ -1008,8 +1017,8 @@ pub fn arrange(
             (w, confirm_box.bottom() + 24)
         }
     };
-    if let Some(panel) = address_panel {
-        out.copy_panel(panel, CopyAddress(0), None);
+    if let Some(panel) = out.expanded_panel.take() {
+        out.copy_panel(panel, CopyAddress(0), offer_list.map(|_| 1.0));
     }
     if let Some((text, rect)) = listing_pill {
         out.text(text, 10, true, 0xff7b8a, Align::Center, rect);

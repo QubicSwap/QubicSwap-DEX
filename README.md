@@ -14,13 +14,13 @@
 
 ## Install on desktop
 
-| Platform | Download v0.1.2 | Installation |
+| Platform | Download v0.1.3 | Installation |
 | --- | --- | --- |
-| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.2/QubicSwap_0.1.2_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
-| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.2/QubicSwap_0.1.2_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer is unsigned. |
-| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.2/QubicSwap_0.1.2_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
+| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.3/QubicSwap_0.1.3_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
+| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.3/QubicSwap_0.1.3_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer is unsigned. |
+| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.3/QubicSwap_0.1.3_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
 
-[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.2)
+[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.3)
 
 ## FAQ
 

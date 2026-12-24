@@ -565,6 +565,9 @@ impl Dialog {
             slot.widget.show_all();
         }
         for slot in controls.iter().skip(layout.items.len()) {
+            if let Some(clip) = &slot.clip {
+                clip.hide();
+            }
             slot.widget.hide();
         }
         Ok(())

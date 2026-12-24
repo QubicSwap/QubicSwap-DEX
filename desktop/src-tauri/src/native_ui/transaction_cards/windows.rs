@@ -956,7 +956,10 @@ impl Dialog {
         let focused = draw.itemState & ODS_FOCUS != 0;
         let panel = if layout.picker.is_some_and(|picker| item.rect.y >= picker.y) {
             PICKER_BG
-        } else if layout.offer.is_some_and(|list| list.contains(item.rect)) {
+        } else if layout
+            .offer
+            .is_some_and(|list| (list.sides[0].y..list.sides[1].bottom()).contains(&item.rect.y))
+        {
             0x181d21
         } else {
             self.card.background()

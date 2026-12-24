@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "qubic-swap-desktop"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes",
  "aes-gcm",

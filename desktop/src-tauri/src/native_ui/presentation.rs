@@ -87,7 +87,12 @@ impl Review {
             .chain(
                 self.offer
                     .iter()
-                    .flatten()
+                    .filter_map(|offer| offer.recipient.as_deref()),
+            )
+            .chain(
+                self.offer
+                    .iter()
+                    .flat_map(|offer| &offer.sides)
                     .flat_map(|side| &side.assets)
                     .map(|asset| asset.issuer.as_str())
                     .filter(|id| id.len() == 60),
@@ -689,6 +694,15 @@ mod tests {
                 );
             }
 
+            if summary.kind == Kind::CreateEscrowOffer {
+                let mut public = bytes.clone();
+                public[80..112].fill(0);
+                let summary = crate::transaction::decode(&public, name.into()).unwrap();
+                let review = Review::from_summary(&summary, None).unwrap();
+                assert!(review.offer.as_ref().unwrap().recipient.is_none());
+                assert_eq!(review.addresses().count(), 2);
+            }
+
             if summary.kind == Kind::AcceptEscrowOffer {
                 // Issuers belong to slots even when two assets have the same symbol.
                 let other = crate::keys::identity(&[8; 32]);
@@ -702,7 +716,8 @@ mod tests {
                         value: issuer,
                     });
                 }
-                let [_, received] = Review::from_summary(&summary, None).unwrap().offer.unwrap();
+                let offer = Review::from_summary(&summary, None).unwrap().offer.unwrap();
+                let [_, received] = offer.sides;
                 assert_eq!(received.assets[1].issuer, crate::keys::identity(&[5; 32]));
                 assert_eq!(received.assets[2].issuer, other);
                 assert_eq!(received.assets[3].issuer, "Contract shares");

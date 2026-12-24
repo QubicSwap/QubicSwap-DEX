@@ -385,7 +385,7 @@ fn timestamp() -> String {
 }
 
 fn metadata() -> Value {
-    json!({"createdAt":timestamp(),"updatedAt":timestamp(),"appVersion":"QubicSwap Desktop 0.1.2","schemaVersion":3})
+    json!({"createdAt":timestamp(),"updatedAt":timestamp(),"appVersion":"QubicSwap Desktop 0.1.3","schemaVersion":3})
 }
 struct SeedNumbers<'a>(&'a [u8]);
 impl Serialize for SeedNumbers<'_> {

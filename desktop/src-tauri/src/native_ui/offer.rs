@@ -5,7 +5,12 @@ use serde::Serialize;
 
 const ZERO: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFXIB";
 
-pub(super) type Offer = [Side; 2];
+#[derive(Serialize)]
+pub(super) struct Offer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    pub sides: [Side; 2],
+}
 
 #[derive(Serialize)]
 pub(super) struct Side {
@@ -115,5 +120,11 @@ pub(super) fn review(summary: &Summary) -> Result<Option<Offer>, String> {
             side("Offer requests", "Offer requests", "Offer requests QU", "")?,
         ]
     };
-    Ok(Some(sides))
+    let recipient = if creating {
+        let acceptor = field("Acceptor (zero identity means public)")?;
+        (acceptor != ZERO).then(|| acceptor.to_owned())
+    } else {
+        None
+    };
+    Ok(Some(Offer { recipient, sides }))
 }
