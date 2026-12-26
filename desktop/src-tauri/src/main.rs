@@ -11,6 +11,7 @@ mod native_ui;
 mod secure_memory;
 mod storage;
 mod transaction;
+mod updater;
 mod wallet;
 mod wallet_crypto;
 mod wallet_file;
@@ -26,6 +27,7 @@ fn main() {
         );
     }
     builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .setup(|app| {
@@ -70,10 +72,17 @@ fn main() {
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                     .initialization_script(include_str!("exchange-startup.js"))
             };
+            let window = if updater::available(app.handle()) {
+                window.initialization_script("window.__QUBIC_DESKTOP_UPDATER__ = true;")
+            } else {
+                window
+            };
             window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updater::desktop_update,
+            updater::cancel_desktop_update,
             wallet_status,
             wallet_open,
             wallet_close,

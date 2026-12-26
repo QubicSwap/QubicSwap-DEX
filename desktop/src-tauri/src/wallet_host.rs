@@ -8,7 +8,15 @@ use tauri::{
 use tokio::sync::Mutex;
 
 // Concurrent open/close commands must not create two wallet views or reorder visibility.
-static TRANSITION: Mutex<()> = Mutex::const_new(());
+static WALLET_VISIBLE: Mutex<bool> = Mutex::const_new(false);
+
+pub async fn begin_update() -> Result<native_ui::Guard, String> {
+    let visible = WALLET_VISIBLE.lock().await;
+    if *visible {
+        return Err("Close the wallet before installing the update.".into());
+    }
+    native_ui::interaction()
+}
 
 // Keep the native entry distinct from the exchange's /wallet route when reloading.
 fn wallet_navigation(url: &Url, development_url: Option<&Url>) -> bool {
@@ -19,7 +27,7 @@ fn wallet_navigation(url: &Url, development_url: Option<&Url>) -> bool {
 }
 
 pub async fn show(app: &AppHandle) -> Result<(), String> {
-    let _transition = TRANSITION.lock().await;
+    let mut visible = WALLET_VISIBLE.lock().await;
     let app = app.clone();
     // WebView2 child creation must run outside a synchronous command/main-thread handler.
     tauri::async_runtime::spawn_blocking(move || {
@@ -67,6 +75,7 @@ pub async fn show(app: &AppHandle) -> Result<(), String> {
                 }
                 exchange.hide().map_err(|error| error.to_string())?;
                 wallet.show().map_err(|error| error.to_string())?;
+                *visible = true;
                 let _ = wallet.emit("wallet-shown", ());
                 window.set_focus().map_err(|error| error.to_string())?;
                 wallet.set_focus().map_err(|error| error.to_string())
@@ -81,7 +90,7 @@ pub async fn show(app: &AppHandle) -> Result<(), String> {
 }
 
 pub async fn hide(app: &AppHandle, prompt: usize) -> Result<(), String> {
-    let _transition = TRANSITION.lock().await;
+    let mut visible = WALLET_VISIBLE.lock().await;
     let window = app.get_window("main").ok_or("Main window is unavailable")?;
     let exchange = app
         .get_webview("main")
@@ -95,6 +104,7 @@ pub async fn hide(app: &AppHandle, prompt: usize) -> Result<(), String> {
             if let Some(wallet) = wallet {
                 wallet.hide().map_err(|error| error.to_string())?;
             }
+            *visible = false;
             exchange.show().map_err(|error| error.to_string())?;
             window.set_focus().map_err(|error| error.to_string())?;
             exchange.set_focus().map_err(|error| error.to_string())

@@ -871,6 +871,13 @@ fn lock_for_os_event(app: &AppHandle) {
     };
     native_ui::cancel_dialogs();
 }
+pub fn disconnect_for_update(app: &AppHandle) {
+    let state = app.state::<WalletState>();
+    if let Ok(mut wallet) = state.wallet() {
+        wallet.disconnect();
+        emit(app, &wallet);
+    };
+}
 pub fn window_closed(app: &AppHandle, label: &str) {
     {
         let state = app.state::<WalletState>();

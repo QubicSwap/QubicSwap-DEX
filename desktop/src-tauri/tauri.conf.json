@@ -22,12 +22,26 @@
       "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; connect-src 'self' ipc: http://ipc.localhost https: wss: ws://localhost:1420; img-src 'self' data: blob: https://cdn.qubicswap.com https://gateway.pinata.cloud https://ipfs.io; font-src 'self' https: data:; media-src 'self' https: blob: data:; frame-src https:; object-src 'none'; base-uri 'self'; form-action 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU5ODM1NkEzQzRBRjBDMUUKUldRZURLL0VvMWFENldzVlV4SDhTMzNzaFVyQjVnMHAvOGN1bGdFQTZjUGVLUFVMSVVtaXR3RUkK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/QubicSwap/QubicSwap-DEX/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
     "resources": {
       "../resources/licenses/Inter.txt": "licenses/Inter.txt"
     },
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "installerHooks": "native/windows-update.nsh"
+      }
+    },
     "linux": {
       "deb": {
         "depends": [
