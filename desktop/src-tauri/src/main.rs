@@ -81,6 +81,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updater::check_desktop_update,
             updater::desktop_update,
             updater::cancel_desktop_update,
             wallet_status,

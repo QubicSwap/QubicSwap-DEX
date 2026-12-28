@@ -1,12 +1,26 @@
-//! The Exchange can request a Desktop upgrade. Only the installed app chooses and verifies it.
+//! The installed app chooses and verifies Desktop upgrades for both views.
 use semver::Version;
 use std::{sync::Mutex, time::Duration};
 use tauri::{ipc::Channel, AppHandle, Webview};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::watch;
 
-static ACTIVE: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
+struct Download {
+    owner: String,
+    cancel: watch::Sender<bool>,
+}
+
+static ACTIVE: Mutex<Option<Download>> = Mutex::new(None);
 const RELEASES: &str = "https://github.com/QubicSwap/QubicSwap-DEX/releases/download";
+
+// Reloading would discard the Wallet's progress channel and cancellation control.
+pub fn wallet_updating() -> bool {
+    ACTIVE.lock().is_ok_and(|active| {
+        active
+            .as_ref()
+            .is_some_and(|job| job.owner == "wallet" && !job.cancel.is_closed())
+    })
+}
 
 pub fn available(app: &AppHandle) -> bool {
     !tauri::is_dev()
@@ -47,11 +61,7 @@ fn check_release(version: &str, minimum: &str, url: &str) -> Result<(), &'static
     Ok(())
 }
 
-async fn download(
-    app: &AppHandle,
-    minimum: &str,
-    progress: &Channel<Progress>,
-) -> Result<(Update, Vec<u8>), &'static str> {
+async fn latest(app: &AppHandle, minimum: &str) -> Result<Option<Update>, &'static str> {
     let update = app
         .updater_builder()
         .timeout(Duration::from_secs(15))
@@ -67,9 +77,36 @@ async fn download(
         .map_err(|err| match err {
             Error::Reqwest(error) if !error.is_decode() => "network",
             _ => "unavailable",
-        })?
-        .ok_or("unavailable")?;
-    check_release(&update.version, minimum, update.download_url.as_str())?;
+        })?;
+    if let Some(release) = &update {
+        check_release(&release.version, minimum, release.download_url.as_str())?;
+    }
+    Ok(update)
+}
+
+#[tauri::command]
+pub async fn check_desktop_update(
+    webview: Webview,
+    app: AppHandle,
+) -> Result<Option<String>, &'static str> {
+    if webview.label() != "wallet" || !available(&app) {
+        return Err("disabled");
+    }
+    let installed = app.package_info().version.to_string();
+    Ok(latest(&app, &installed).await?.map(|update| update.version))
+}
+
+async fn download(
+    app: &AppHandle,
+    minimum: &str,
+    owner: &str,
+    progress: &Channel<Progress>,
+) -> Result<(Update, Vec<u8>), &'static str> {
+    let update = latest(app, minimum).await?.ok_or("unavailable")?;
+    // The wallet offers one specific version. Exchange supplies a minimum.
+    if owner == "wallet" && update.version != minimum {
+        return Err("unavailable");
+    }
     let mut downloaded = 0;
     let mut last = None;
     let report = |percent| {
@@ -103,11 +140,11 @@ async fn download(
 
 #[tauri::command]
 pub fn cancel_desktop_update(webview: Webview) -> Result<(), &'static str> {
-    if webview.label() != "main" {
-        return Err("unavailable");
-    }
-    if let Some(sender) = ACTIVE.lock().map_err(|_| "busy")?.as_ref() {
-        let _ = sender.send(true);
+    if let Some(download) = ACTIVE.lock().map_err(|_| "busy")?.as_ref() {
+        if download.owner != webview.label() {
+            return Err("unavailable");
+        }
+        let _ = download.cancel.send(true);
     }
     Ok(())
 }
@@ -119,23 +156,27 @@ pub async fn desktop_update(
     minimum: String,
     progress: Channel<Progress>,
 ) -> Result<(), &'static str> {
-    if webview.label() != "main" || !available(&app) {
+    let owner = webview.label();
+    if !matches!(owner, "main" | "wallet") || !available(&app) {
         return Err("unavailable");
     }
     let (cancel, mut cancelled) = watch::channel(false);
     {
         let mut active = ACTIVE.lock().map_err(|_| "busy")?;
-        if active.as_ref().is_some_and(|sender| !sender.is_closed()) {
+        if active.as_ref().is_some_and(|job| !job.cancel.is_closed()) {
             return Err("busy");
         }
-        *active = Some(cancel);
+        *active = Some(Download {
+            owner: owner.to_owned(),
+            cancel,
+        });
     }
     let (update, bytes) = tokio::select! {
         biased;
         _ = cancelled.changed() => return Err("cancelled"),
-        result = download(&app, &minimum, &progress) => result?,
+        result = download(&app, &minimum, owner, &progress) => result?,
     };
-    let _guard = crate::wallet_host::begin_update()
+    let _guard = crate::wallet_host::begin_update(owner)
         .await
         .map_err(|_| "busy")?;
     if *cancelled.borrow() {
@@ -147,7 +188,12 @@ pub async fn desktop_update(
     crate::wallet::disconnect_for_update(&app);
     tauri::async_runtime::spawn_blocking(move || install(update, bytes))
         .await
-        .map_err(|_| "install")??;
+        .map_err(|_| "install")?
+        .map_err(|cause| match (owner, cause) {
+            ("wallet", "cancelled") => "installCancelled",
+            ("wallet", _) => "install",
+            _ => cause,
+        })?;
     app.restart()
 }
 

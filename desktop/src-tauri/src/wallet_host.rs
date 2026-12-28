@@ -10,10 +10,14 @@ use tokio::sync::Mutex;
 // Concurrent open/close commands must not create two wallet views or reorder visibility.
 static WALLET_VISIBLE: Mutex<bool> = Mutex::const_new(false);
 
-pub async fn begin_update() -> Result<native_ui::Guard, String> {
+fn update_owner_visible(owner: &str, wallet_visible: bool) -> bool {
+    matches!((owner, wallet_visible), ("main", false) | ("wallet", true))
+}
+
+pub async fn begin_update(owner: &str) -> Result<native_ui::Guard, String> {
     let visible = WALLET_VISIBLE.lock().await;
-    if *visible {
-        return Err("Close the wallet before installing the update.".into());
+    if !update_owner_visible(owner, *visible) {
+        return Err("The view requesting the update is no longer active.".into());
     }
     native_ui::interaction()
 }
@@ -57,6 +61,7 @@ pub async fn show(app: &AppHandle) -> Result<(), String> {
                             .background_color(Color(0, 0, 0, 0))
                             .on_navigation(move |url| {
                                 wallet_navigation(url, development_url.as_ref())
+                                    && !crate::updater::wallet_updating()
                             })
                             .on_new_window(|_, _| NewWindowResponse::Deny)
                             .auto_resize(),
@@ -118,6 +123,15 @@ pub async fn hide(app: &AppHandle, prompt: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_visible_update_owner_can_install() {
+        assert!(update_owner_visible("wallet", true));
+        assert!(!update_owner_visible("main", true));
+        assert!(update_owner_visible("main", false));
+        assert!(!update_owner_visible("wallet", false));
+        assert!(!update_owner_visible("other", false));
+    }
 
     #[test]
     fn wallet_navigation_keeps_the_restricted_entry_and_origin() {

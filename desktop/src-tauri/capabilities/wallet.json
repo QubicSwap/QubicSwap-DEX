@@ -6,6 +6,10 @@
     "wallet"
   ],
   "permissions": [
+    "core:app:allow-version",
+    "allow-check-desktop-update",
+    "allow-desktop-update",
+    "allow-cancel-desktop-update",
     "allow-wallet-status",
     "allow-wallet-screen",
     "allow-wallet-open",

@@ -28,6 +28,7 @@ fn main() {
         .compile("qubic_crypto");
     println!("cargo:rerun-if-changed=native");
     let commands = &[
+        "check_desktop_update",
         "desktop_update",
         "cancel_desktop_update",
         "wallet_status",
