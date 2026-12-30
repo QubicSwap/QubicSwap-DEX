@@ -14,13 +14,44 @@
 
 ## Install on desktop
 
-| Platform | Download v0.1.5 | Installation |
+| Platform | Download v0.1.6 | Installation |
 | --- | --- | --- |
-| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.5/QubicSwap_0.1.5_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
-| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.5/QubicSwap_0.1.5_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer is unsigned. |
-| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.5/QubicSwap_0.1.5_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
+| **macOS** · Apple silicon | [Download ZIP](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/QubicSwap_0.1.6_aarch64.zip) | Unzip and move QubicSwap to Applications. This build is ad hoc signed and has no Apple notarization. |
+| **Windows** · x64 | [Download EXE](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/QubicSwap_0.1.6_x64-setup.exe) | Open the installer and follow the prompts. Windows may show “Unknown publisher” because the installer has no Authenticode signature. |
+| **Linux** · amd64 | [Download DEB](https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/QubicSwap_0.1.6_amd64.deb) | Open the package in your software installer on Ubuntu or Debian. The wallet needs a desktop session with systemd-logind. |
 
-[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.5)
+[Release notes and SHA-256 checksums](https://github.com/QubicSwap/QubicSwap-DEX/releases/tag/v0.1.6)
+
+### Easy Install
+
+The scripts download the installer for this release and check its SHA-256 before installation.
+
+macOS and Linux · Terminal
+
+```sh
+curl -fsSL https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/install.sh | sh
+```
+
+Windows · PowerShell
+
+```powershell
+iex ([Net.WebClient]::new().DownloadString('https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/install.ps1'))
+```
+
+<details>
+<summary>Verify a manual download with Minisign</summary>
+
+Download the installer's matching `.minisig` file from the same release. Check the key below against a trusted copy, such as the Desktop key in the [download FAQ](https://qubicswap.com/download#faq) or a previously trusted release. With [Minisign](https://jedisct1.github.io/minisign/) installed, run the command for your platform in the download folder.
+
+```text
+minisign -Vm QubicSwap_0.1.6_aarch64.zip -P RWQeDK/Eo1aD6WsVUxH8S33shUrB5g0p/8culgEA6cPeKPULIUmitwEI
+minisign -Vm QubicSwap_0.1.6_x64-setup.exe -P RWQeDK/Eo1aD6WsVUxH8S33shUrB5g0p/8culgEA6cPeKPULIUmitwEI
+minisign -Vm QubicSwap_0.1.6_amd64.deb -P RWQeDK/Eo1aD6WsVUxH8S33shUrB5g0p/8culgEA6cPeKPULIUmitwEI
+```
+
+Check that verification succeeds and the trusted comment names the expected file and version before opening it.
+
+</details>
 
 ## FAQ
 
