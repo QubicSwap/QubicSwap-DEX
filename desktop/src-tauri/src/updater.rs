@@ -5,6 +5,9 @@ use tauri::{ipc::Channel, AppHandle, Webview};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::watch;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 struct Download {
     owner: String,
     cancel: watch::Sender<bool>,
@@ -38,7 +41,11 @@ pub enum Progress {
         percent: Option<u64>,
     },
     Verifying,
-    Installing,
+    Installing {
+        #[cfg(target_os = "macos")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        relocation: Option<macos::Relocation>,
+    },
 }
 
 fn check_release(version: &str, minimum: &str, url: &str) -> Result<(), &'static str> {
@@ -182,10 +189,33 @@ pub async fn desktop_update(
     if *cancelled.borrow() {
         return Err("cancelled");
     }
+    #[cfg(target_os = "macos")]
+    let relocation = macos::relocation();
     progress
-        .send(Progress::Installing)
+        .send(Progress::Installing {
+            #[cfg(target_os = "macos")]
+            relocation: match &relocation {
+                Ok(Some((_, source))) => Some(*source),
+                _ => None,
+            },
+        })
         .map_err(|_| "cancelled")?;
     crate::wallet::disconnect_for_update(&app);
+    #[cfg(target_os = "macos")]
+    if let Some((home, _)) = relocation? {
+        let builder = app.updater_builder();
+        tauri::async_runtime::spawn_blocking(move || {
+            macos::install(&home, builder, update, bytes)
+                .and_then(|bundle| macos::launch(&bundle))
+                .map_err(|_| "install")
+        })
+        .await
+        .map_err(|_| "install")??;
+        // A normal restart would reopen the downloaded copy.
+        app.exit(0);
+        // Keep the wallet interlock until the queued exit completes.
+        return std::future::pending().await;
+    }
     tauri::async_runtime::spawn_blocking(move || install(update, bytes))
         .await
         .map_err(|_| "install")?

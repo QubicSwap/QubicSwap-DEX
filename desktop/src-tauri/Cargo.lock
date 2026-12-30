@@ -3313,6 +3313,7 @@ dependencies = [
  "objc2-foundation",
  "pango",
  "pbkdf2",
+ "plist",
  "reqwest 0.12.28",
  "rfd",
  "ring",
