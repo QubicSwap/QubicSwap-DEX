@@ -1,0 +1,41 @@
+QubicSwap Desktop Source-Available License
+
+Copyright (c) 2026 the respective QubicSwap Desktop copyright holders.
+
+This license covers the original QubicSwap Desktop code, documentation and
+assets published under these terms. The copyright holders grant you the
+following worldwide, non-exclusive permissions free of charge.
+
+Using the app
+
+You may download, install, back up, update and use official QubicSwap Desktop
+releases for yourself or your organization.
+
+Reviewing the code
+
+You may read and copy the published materials, build and run the software
+locally, and make private modifications for inspection, security research and
+testing. You may do this for yourself or as a paid reviewer.
+
+You may use automated tools and AI agents, including hosted services that
+process the published materials on your behalf for this review. You may
+share relevant excerpts and proposed fixes privately with the maintainers.
+See SECURITY.md for reporting instructions.
+
+Limits
+
+Keep this license and all applicable notices with your copies. These
+permissions do not include selling, sublicensing, republishing or distributing
+the software or modified versions, or incorporating the code into another
+product. Contact the copyright holders for permission to do so.
+
+All other rights are reserved. Nothing here limits rights you have under
+applicable law or GitHub's Terms of Service, including GitHub's fork feature.
+Third-party materials remain subject to their own licenses, including the
+Qubic CLI code, GLib and the Inter font.
+
+Warranty
+
+To the extent permitted by law, the software is provided as is, without
+warranties of any kind. To the same extent, the copyright holders are not
+liable for damages arising from its use.
