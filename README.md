@@ -35,7 +35,7 @@ curl -fsSL https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/i
 Windows · PowerShell
 
 ```powershell
-iex ([Net.WebClient]::new().DownloadString('https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/install.ps1'))
+irm https://github.com/QubicSwap/QubicSwap-DEX/releases/download/v0.1.6/install.ps1 | iex
 ```
 
 <details>
